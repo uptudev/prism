@@ -10,22 +10,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 
-file(GLOB_RECURSE SRC_FILES CONFIGURE_DEPENDS "src/*.cc")
-add_executable(
-    ${PROJECT_NAME}
-    ${SRC_FILES})
-target_include_directories(${PROJECT_NAME} PRIVATE src)
-
-add_subdirectory(libs/EASTL)
-target_link_libraries(${PROJECT_NAME} PRIVATE EASTL)
-
 if(WIN32)
     set(SNMALLOC_EXPATRIATE_MALLOC ON CACHE BOOL "" FORCE)
     set(SNMALLOC_WIN8COMPAT ON CACHE BOOL "" FORCE)
 endif()
 
+
+add_subdirectory(libs/EASTL)
 add_subdirectory(libs/snmalloc)
-target_link_libraries(${PROJECT_NAME} PRIVATE snmalloc)
+
+file(GLOB_RECURSE SRC_FILES CONFIGURE_DEPENDS "src/*.cc")
+add_executable(
+    ${PROJECT_NAME}
+    ${SRC_FILES})
+target_include_directories(${PROJECT_NAME} PRIVATE src)
+target_link_libraries(${PROJECT_NAME} PRIVATE EASTL snmalloc)
 
 install(
 	TARGETS ${PROJECT_NAME}

@@ -4,8 +4,10 @@
 #include <snmalloc/snmalloc.h>
 
 /* 
- * This file overrides the default allocator behaviour to utilize snmalloc
+ * This file contains overrides for default allocation behaviour to ensure EASTL
+ * uses snmalloc over the default allocator.
  */
+
 void* operator new[](
   size_t size, 
   const char*, 
@@ -60,11 +62,11 @@ void operator delete[](void* p, size_t size) noexcept {
 
 #if defined(_MSC_VER) || (__cplusplus >= 201703L)
 
-void operator delete(void* p, std::align_val_t al) noexcept {
+void operator delete(void* p, std::align_val_t) noexcept {
   snmalloc::dealloc(p);
 }
 
-void operator delete[](void* p, std::align_val_t al) noexcept {
+void operator delete[](void* p, std::align_val_t) noexcept {
   snmalloc::dealloc(p);
 }
 
