@@ -1,0 +1,4 @@
+#ifndef DGE_SRC_ECS_SYSTEM_H_
+#define DGE_SRC_ECS_SYSTEM_H_
+
+#endif  // DGE_SRC_ECS_SYSTEM_H_

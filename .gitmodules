@@ -1,0 +1,6 @@
+[submodule "libs/EASTL"]
+	path = libs/EASTL
+	url = https://github.com/electronicarts/EASTL.git
+[submodule "libs/snmalloc"]
+	path = libs/snmalloc
+	url = https://github.com/microsoft/snmalloc.git
