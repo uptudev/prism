@@ -1,7 +1,6 @@
 @echo OFF
 cd /d "%~dp0"
 cmake -B build -S . ^
-    --fresh ^
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ^
     -DCMAKE_BUILD_TYPE=Release
 
