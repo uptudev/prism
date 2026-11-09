@@ -9,12 +9,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-
 if(WIN32)
     set(SNMALLOC_EXPATRIATE_MALLOC ON CACHE BOOL "" FORCE)
     set(SNMALLOC_WIN8COMPAT ON CACHE BOOL "" FORCE)
 endif()
-
 
 add_subdirectory(libs/EASTL)
 add_subdirectory(libs/snmalloc)

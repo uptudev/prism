@@ -12,14 +12,16 @@ namespace ecs {
  * Entity 
  * A bare abstraction over a simple lookup id.
  *
- * id(): returns the underlying unsigned size_t id value
+ * from_id(): creates an Entity from a raw ID value
+ * get_id(): returns the underlying unsigned size_t id value
  */
 class Entity {
 public:
-  explicit Entity(std::size_t id);
-  std::size_t id() const { return id_; }
+  static constexpr Entity from_id(std::size_t id) { return Entity(id); }
+  std::size_t get_id() const;
 
 private:
+  constexpr explicit Entity(std::size_t id) : id_(id) {};
   std::size_t id_;
 };
 
@@ -32,17 +34,12 @@ private:
  */
 class EntityRegistry {
 public:
-  EntityRegistry();
-  Entity New();
-  void Free(Entity e);
+  static constexpr EntityRegistry create() { return EntityRegistry(); }
+  Entity next();
+  void free(Entity e);
 
 private:
-  std::size_t IncrementIndex();
   std::size_t index_ = 0;
-  // this is only optional to ensure a unique sentinel value (nullopt) exists to
-  // discern the root of the linked list, as EASTL doesn't automatically return
-  // an optional value
-  eastl::slist<eastl::optional<std::size_t>> freed_;
 };
 }   // namespace ecs
 

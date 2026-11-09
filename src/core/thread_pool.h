@@ -3,7 +3,9 @@
 
 #include <atomic>
 #include <cstddef>
+#include <memory>
 #include <optional>
+#include <ranges>
 #include <thread>
 
 #include <eastl/array.h>
@@ -41,6 +43,11 @@ private:
  * and skips the CAS except when necessary.
  */
 class JobQueue {
+public:
+  static JobQueue init(std::size_t power_of_two_capacity);
+  bool push(Job job);
+  std::optional<Job> pop();
+  std::optional<Job> steal();
 private:
   alignas(64) std::atomic_size_t head_{0};
   alignas(64) std::atomic_size_t tail_{0};
@@ -50,16 +57,8 @@ private:
   explicit JobQueue(std::size_t power_of_two_capacity) 
     : capacity_(power_of_two_capacity), mask_(power_of_two_capacity - 1) {}
   ~JobQueue() = default;
-
-  // no copying or moving atomics pls
   JobQueue(const JobQueue&) = delete;
   JobQueue& operator=(const JobQueue&) = delete;
-
-public:
-  JobQueue Init(std::size_t power_of_two_capacity);
-  bool Push(Job job);
-  std::optional<Job> Pop();
-  std::optional<Job> Steal();
 };
 
 /*
@@ -68,21 +67,19 @@ public:
  * ThreadContext contains all thread-local data for each thread in a threadpool.
  */
 class ThreadContext {
-private:
-  JobQueue* jobs_;
-  ThreadContext();
-  ~ThreadContext() = default;
 public:
-  ThreadContext Init(); 
+  static ThreadContext init() { return ThreadContext(); }; 
+private:
+  std::shared_ptr<JobQueue> jobs_;
+  std::weak_ptr<JobQueue> jobs_ref_;
 };
 
 class ThreadPool {
+public:
+  static ThreadPool init();
 private:
   eastl::fixed_vector<std::jthread, kMaxThreads, false> threads_;
-  eastl::fixed_vector<ThreadContext, kMaxThreads, false> thread_context_;
-  ThreadPool();
-public:
-  void Init();
+  eastl::fixed_vector<ThreadContext, kMaxThreads, false> context_;
 };
 
 } // namespace core

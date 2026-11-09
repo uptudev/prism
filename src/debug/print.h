@@ -5,16 +5,16 @@
 
 namespace debug {
 template <typename T>
-inline void EPrint(T t) {
+inline void eprint(T t) {
   std::cerr << t;
 }
 
-inline void ENewLine() {
+inline void enewline() {
   std::cerr << std::endl;
 }
 
 template <typename T>
-inline void EPrintLn(T t) {
+inline void eprintln(T t) {
   std::cerr << t << std::endl;
 }
 } // namespace debug
