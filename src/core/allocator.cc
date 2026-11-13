@@ -1,15 +1,16 @@
+module;
 #include <new>
 #include <algorithm>
 #include <cstddef>
-
 #include <snmalloc/snmalloc.h>
 
+export module allocator;
 /* 
  * This file contains overrides for default allocation behaviour to ensure EASTL
  * uses snmalloc over the default allocator.
  */
 
-void* operator new[](
+export void* operator new[](
   size_t size, 
   const char*, 
   int, 
@@ -18,7 +19,7 @@ void* operator new[](
   int
 ) { return snmalloc::alloc(size); }
 
-void* operator new[](
+export void* operator new[](
   size_t size, 
   size_t alignment, 
   size_t alignment_offset, 
@@ -36,20 +37,20 @@ void* operator new[](
   return static_cast<char*>(raw) + alignment_offset;
 }
 
-void operator delete(void* p) noexcept { snmalloc::dealloc(p); }
-void operator delete[](void* p) noexcept { snmalloc::dealloc(p); }
+export void operator delete(void* p) noexcept { snmalloc::dealloc(p); }
+export void operator delete[](void* p) noexcept { snmalloc::dealloc(p); }
 
-void operator delete(void* p, size_t size) noexcept {
+export void operator delete(void* p, size_t size) noexcept {
   snmalloc::check_size(p, size);
   snmalloc::dealloc(p);
 }
 
-void operator delete[](void* p, size_t size) noexcept {
+export void operator delete[](void* p, size_t size) noexcept {
   snmalloc::check_size(p, size);
   snmalloc::dealloc(p);
 }
 
 #if defined(_MSC_VER) || (__cplusplus >= 201703L)
-void operator delete(void* p, std::align_val_t) noexcept { snmalloc::dealloc(p); }
-void operator delete[](void* p, std::align_val_t) noexcept { snmalloc::dealloc(p); }
+export void operator delete(void* p, std::align_val_t) noexcept { snmalloc::dealloc(p); }
+export void operator delete[](void* p, std::align_val_t) noexcept { snmalloc::dealloc(p); }
 #endif
