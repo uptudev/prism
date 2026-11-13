@@ -1,12 +1,9 @@
 module;
 #include <cstddef>
-#include <limits>
-#include <EASTL/slist.h>
-#include <EASTL/optional.h>
 
 export module entity;
 
-namespace ecs {
+export namespace ecs {
 /*
  * Entity 
  * A bare abstraction over a simple lookup id.
@@ -14,7 +11,7 @@ namespace ecs {
  * from_id(): creates an Entity from a raw ID value
  * get_id(): returns the underlying unsigned size_t id value
  */
-export class Entity {
+class Entity {
 public:
   static constexpr Entity from_id(const std::size_t id) { return Entity(id); };
   std::size_t get_id() const { return id_; };
@@ -31,14 +28,15 @@ private:
  * New(): generates a new Entity
  * Free(Entity e): frees a given entity
  */
-export class EntityRegistry {
+class EntityRegistry {
 public:
   static constexpr EntityRegistry create() { return EntityRegistry(); };
-  Entity next() { return Entity::from_id(index_++); };
-  void free(const Entity& e) {
-    if (e.get_id() > index_) return; // invalid ID
-    if (index_ > 0) index_--;
+  Entity next() { 
+    Entity ent = Entity::from_id(index_);
+    ++index_;
+    return ent; 
   };
+  void free(const Entity& e) { if (e.get_id() <= index_ && index_ > 0) --index_; };
 
 private:
   std::size_t index_ = 0;
