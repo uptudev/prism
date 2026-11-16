@@ -1,17 +1,17 @@
-module;
 #include <new>
 #include <algorithm>
 #include <cstddef>
 #include <snmalloc/snmalloc.h>
 
-export module allocator;
-/* 
+using usize = std::size_t;
+
+/*
  * This file contains overrides for default allocation behaviour to ensure EASTL
  * uses snmalloc over the default allocator.
  */
 
-export void* operator new[](
-  size_t size, 
+void* operator new[](
+  usize size,
   const char*, 
   int, 
   unsigned,
@@ -19,10 +19,10 @@ export void* operator new[](
   int
 ) { return snmalloc::alloc(size); }
 
-export void* operator new[](
-  size_t size, 
-  size_t alignment, 
-  size_t alignment_offset, 
+void* operator new[](
+  usize size,
+  usize alignment,
+  usize alignment_offset,
   const char*, 
   int, 
   unsigned,
@@ -32,25 +32,25 @@ export void* operator new[](
   alignment = std::max(alignment, sizeof(void*));
   if (alignment_offset == 0) return snmalloc::alloc_aligned(alignment, size);
 
-  size_t total_size = size + alignment_offset;
+  usize total_size = size + alignment_offset;
   void* raw = snmalloc::alloc_aligned(alignment, total_size);
   return static_cast<char*>(raw) + alignment_offset;
 }
 
-export void operator delete(void* p) noexcept { snmalloc::dealloc(p); }
-export void operator delete[](void* p) noexcept { snmalloc::dealloc(p); }
+void operator delete(void* p) noexcept { snmalloc::dealloc(p); }
+void operator delete[](void* p) noexcept { snmalloc::dealloc(p); }
 
-export void operator delete(void* p, size_t size) noexcept {
+void operator delete(void* p, usize size) noexcept {
   snmalloc::check_size(p, size);
   snmalloc::dealloc(p);
 }
 
-export void operator delete[](void* p, size_t size) noexcept {
+void operator delete[](void* p, usize size) noexcept {
   snmalloc::check_size(p, size);
   snmalloc::dealloc(p);
 }
 
 #if defined(_MSC_VER) || (__cplusplus >= 201703L)
-export void operator delete(void* p, std::align_val_t) noexcept { snmalloc::dealloc(p); }
-export void operator delete[](void* p, std::align_val_t) noexcept { snmalloc::dealloc(p); }
+void operator delete(void* p, std::align_val_t) noexcept { snmalloc::dealloc(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { snmalloc::dealloc(p); }
 #endif

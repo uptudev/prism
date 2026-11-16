@@ -1,8 +1,6 @@
 @echo OFF
 cd /d "%~dp0"
-cmake -B build -S . ^
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ^
-    -DCMAKE_BUILD_TYPE=Release
+cmake -B build -S .
 
 if %errorlevel% neq 0 (
     echo Configuration failed!

@@ -1,3 +1,3 @@
 export module core;
-export import allocator;
+export import aliases;
 export import thread_pool;
