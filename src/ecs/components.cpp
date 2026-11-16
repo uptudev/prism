@@ -1,3 +1,5 @@
+module;
+#include <cstdint>
 export module components;
 import aliases;
 export namespace ecs {
@@ -14,6 +16,7 @@ export namespace ecs {
       float x;
       float y;
       float z;
+      uint32_t padding_;
     };
 
     /**
@@ -26,6 +29,7 @@ export namespace ecs {
       float dx;
       float dy;
       float dz;
+      uint32_t padding_;
     };
 
     struct Health {

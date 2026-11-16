@@ -34,6 +34,9 @@ export namespace ecs {
   public:
     Entity next();
     void free(const usize);
+    usize registered() const {
+      return index_ - freed_.size();
+    };
   };
 
   Entity EntityRegistry::next() {
