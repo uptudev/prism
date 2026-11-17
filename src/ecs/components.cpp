@@ -16,7 +16,7 @@ export namespace ecs {
       float x;
       float y;
       float z;
-      uint32_t padding_;
+      float padding_;
     };
 
     /**
@@ -29,7 +29,7 @@ export namespace ecs {
       float dx;
       float dy;
       float dz;
-      uint32_t padding_;
+      float padding_;
     };
 
     struct Health {
@@ -39,6 +39,8 @@ export namespace ecs {
     struct Damage {
       unsigned int hp;
     };
+
+    struct DebugMarker {};
 
   }
 } // namespace ecs

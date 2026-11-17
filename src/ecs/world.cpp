@@ -12,8 +12,6 @@ import entities;
 import generics;
 import archetypes;
 
-int main();
-
 export namespace ecs {
 
   template <typename WorldType, typename... QueryCs>
@@ -22,6 +20,7 @@ export namespace ecs {
   template <typename... Archetypes>
   class World {
   public:
+    constexpr World() = default;
     static constexpr World create() {
       return World();
     }
@@ -36,14 +35,12 @@ export namespace ecs {
 
     template <typename WorldType, typename... QueryCs>
     friend class View;
-    friend int ::main();
 
     constexpr usize get_archetype_count() {
       return eastl::tuple_size<decltype(archetypes_)>::value;
     };
 
   private:
-    constexpr explicit World() = default;
     eastl::tuple<Archetypes...> archetypes_;
     EntityRegistry ent_registry_;
   };
@@ -73,7 +70,8 @@ export namespace ecs {
   class View {
     WorldType& world_;
     static constexpr usize kChunkSize = 128;
-    template <typename Fn> struct ChunkPayload {
+    template <typename Fn>
+    struct ChunkPayload {
       Entity *entities;
       eastl::tuple<QueryCs*...> component_arrays;
       Fn fn;
@@ -107,11 +105,11 @@ export namespace ecs {
       (parallel_iterate_archetype(archs, fn, local_queue, pending_jobs), ...);
     }, world_.archetypes_);
     while (pending_jobs.load(mem_acq) > 0) {
-      if (auto job = local_queue->pop()) {
+      if (auto job = core::try_pop_local_job(local_queue)) {
         job->execute();
-      } else {
-        std::this_thread::yield();
+        continue;
       }
+      std::this_thread::yield();
     }
   }
 
@@ -121,8 +119,7 @@ export namespace ecs {
     eastl::apply(
         [&](auto &...archs) {
           (iterate_archetype(archs, std::forward<Fn>(fn)), ...);
-        },
-        world_.archetypes_);
+        }, world_.archetypes_);
   }
 
   template <typename WorldType, typename... QueryCs>
@@ -156,12 +153,12 @@ export namespace ecs {
       using DecayedFn = std::decay_t<Fn>;
       for (usize start = 0; start < total_entities; start += kChunkSize) {
         usize end = std::min(start + kChunkSize, total_entities);
-        auto *payload = static_cast<ChunkPayload<Fn> *>(
-          ::operator new(sizeof(ChunkPayload<Fn>)));
+        auto *payload = static_cast<ChunkPayload<DecayedFn> *>(
+          ::operator new(sizeof(ChunkPayload<DecayedFn>)));
         new (payload) ChunkPayload<DecayedFn>{entities_ptr, arrays, fn, start, end, pending_jobs};
         pending_jobs.fetch_add(1, mem_rlx);
-        core::Job job(execute_chunk_job<Fn>, payload);
-        if (!local_queue->push(job)) {
+        core::Job job(execute_chunk_job<DecayedFn>, payload);
+        if (!core::try_push_local_job(local_queue, job)) {
           // if queue is saturated, execute on current thread
           execute_chunk_job<DecayedFn>(payload);
         }

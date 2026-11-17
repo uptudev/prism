@@ -2,12 +2,12 @@ module;
 #include <cstddef>
 #include "EASTL/tuple.h"
 #include "EASTL/vector.h"
+
 export module archetypes;
+import aliases;
 import entities;
 import generics;
-namespace {
-  using usize = std::size_t;
-} // namespace
+
 export namespace ecs {
   /**
    * Archetype
