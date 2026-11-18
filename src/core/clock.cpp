@@ -6,13 +6,13 @@ export module clock;
 import aliases;
 
 export namespace core {
-  class ScopedHighResTimer {
+  class FrameTimer {
   public:
-    explicit ScopedHighResTimer(uint32_t period_ms = 1);
-    ~ScopedHighResTimer();
+    explicit FrameTimer(uint32_t period_ms = 1);
+    ~FrameTimer();
 
-    ScopedHighResTimer(const ScopedHighResTimer&) = delete;
-    ScopedHighResTimer& operator=(const ScopedHighResTimer&) = delete;
+    FrameTimer(const FrameTimer&) = delete;
+    FrameTimer& operator=(const FrameTimer&) = delete;
 
   private:
     uint32_t period_ms_;

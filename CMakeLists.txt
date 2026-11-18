@@ -38,6 +38,19 @@ target_sources(${PROJECT_NAME}_core
 )
 target_link_libraries(${PROJECT_NAME}_core PUBLIC EASTL snmalloc)
 
+# debug subsystems
+add_library(${PROJECT_NAME}_debug STATIC)
+file(GLOB DEBUG_MODULE_FILES CONFIGURE_DEPENDS "src/debug/*.cpp")
+file(GLOB DEBUG_NONMODULE_FILES CONFIGURE_DEPENDS "src/debug/*.cc")
+target_sources(${PROJECT_NAME}_debug
+  PRIVATE ${DEBUG_NONMODULE_FILES}
+  PUBLIC
+    FILE_SET CXX_MODULES
+    BASE_DIRS src/debug
+    FILES ${DEBUG_MODULE_FILES}
+)
+target_link_libraries(${PROJECT_NAME}_debug PUBLIC ${PROJECT_NAME}_core EASTL)
+
 # ecs subsystem
 add_library(${PROJECT_NAME}_ecs STATIC)
 file(GLOB ECS_MODULE_FILES CONFIGURE_DEPENDS "src/ecs/*.cpp")
@@ -55,6 +68,7 @@ add_executable(${PROJECT_NAME} src/main.cc src/core/allocator.cc)
 target_link_libraries(${PROJECT_NAME}
   PRIVATE
     ${PROJECT_NAME}_core
+    ${PROJECT_NAME}_debug
     ${PROJECT_NAME}_ecs
 )
 
@@ -64,6 +78,7 @@ if(lto_supported)
   set_property(
     TARGET
       ${PROJECT_NAME}_core
+      ${PROJECT_NAME}_debug
       ${PROJECT_NAME}_ecs
       ${PROJECT_NAME}
     PROPERTY

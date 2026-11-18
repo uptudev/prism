@@ -12,7 +12,7 @@ export namespace ecs {
    * ecs::Pipeline
    *
    * A pure compile-time static aggregation runner.
-   * Completely unrolls a gen::TypeList of stateless System structs.
+   * Completely unrolls a gen::List of stateless System structs.
    */
   class Pipeline {
   public:
@@ -30,7 +30,7 @@ export namespace ecs {
     struct Runner;
 
     template <bool Parallel, typename... Sys>
-    struct Runner<Parallel, gen::TypeList<Sys...>> {
+    struct Runner<Parallel, gen::List<Sys...>> {
       template <typename WorldType>
       static EA_FORCE_INLINE void run(WorldType& world, float dt) {
         (unpack_system_signature<Parallel, Sys>(world, dt), ...);
@@ -38,17 +38,17 @@ export namespace ecs {
     };
 
     template <bool Parallel, typename WorldType, typename... Sys>
-    static EA_FORCE_INLINE void unpack_list(WorldType& world, float dt, gen::TypeList<Sys...>) {
+    static EA_FORCE_INLINE void unpack_list(WorldType& world, float dt, gen::List<Sys...>) {
       (unpack_system_signature<Parallel, Sys>(world, dt), ...);
     }
 
     template <bool Parallel, typename SystemType, typename WorldType>
     static EA_FORCE_INLINE void unpack_system_signature(WorldType& world, float dt) {
-      unpack_system_execution<Parallel, SystemType>(world, dt, typename SystemType::Signature{});
+      unpack_system_execution<Parallel, SystemType>(world, dt, typename SystemType::Components{});
     }
 
     template <bool Parallel, typename SystemType, typename WorldType, typename... Cs>
-    static EA_FORCE_INLINE void unpack_system_execution(WorldType& world, float dt, gen::TypeList<Cs...>) {
+    static EA_FORCE_INLINE void unpack_system_execution(WorldType& world, float dt, gen::List<Cs...>) {
       auto dispatch = [dt](ecs::Entity entity, Cs&... components) {
         if constexpr (requires { SystemType::update(entity, components..., dt); }) {
           SystemType::update(entity, components..., dt);

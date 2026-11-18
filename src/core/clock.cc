@@ -31,13 +31,13 @@ namespace {
 
 namespace core {
 
-  ScopedHighResTimer::ScopedHighResTimer(uint32_t period_ms) : period_ms_(period_ms) {
+  FrameTimer::FrameTimer(uint32_t period_ms) : period_ms_(period_ms) {
 #if defined(_WIN32)
     timeBeginPeriod(period_ms_);
 #endif
   }
 
-  ScopedHighResTimer::~ScopedHighResTimer() {
+  FrameTimer::~FrameTimer() {
 #if defined(_WIN32)
     timeEndPeriod(period_ms_);
 #endif

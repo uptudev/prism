@@ -51,8 +51,8 @@ export namespace ecs {
       bool spawned = false;
 
       auto try_spawn = [&](auto &arch) {
-        using ArchSig = typename std::decay_t<decltype(arch)>::Signature;
-        using TargetSig = typename EntityType::Signature;
+        using ArchSig = typename std::decay_t<decltype(arch)>::Components;
+        using TargetSig = typename EntityType::Components;
 
         if constexpr (std::is_same_v<ArchSig, TargetSig>) {
 
@@ -125,7 +125,7 @@ export namespace ecs {
   template <typename WorldType, typename... QueryCs>
   template <typename Arch, typename Fn>
   void View<WorldType, QueryCs...>::iterate_archetype(Arch &arch, Fn &&fn) {
-    if constexpr (gen::HasAllComponents<typename Arch::Signature, QueryCs...>) {
+    if constexpr (gen::HasAllComponents<typename Arch::Components, QueryCs...>) {
       const usize n = arch.count;
       if (n == 0) return;
 
@@ -143,7 +143,7 @@ export namespace ecs {
   template <typename WorldType, typename... QueryCs>
   template <typename Arch, typename Fn>
   void View<WorldType, QueryCs...>::parallel_iterate_archetype(Arch &arch, Fn &&fn, core::JobQueue* local_queue, a_usize& pending_jobs) {
-    if constexpr (gen::HasAllComponents<typename Arch::Signature, QueryCs...>) {
+    if constexpr (gen::HasAllComponents<typename Arch::Components, QueryCs...>) {
       const usize total_entities = arch.count;
       if (total_entities == 0) return;
 
@@ -185,10 +185,10 @@ export namespace ecs {
   }
 
   template <typename TList>
-  struct TypeListToArchetype;
+  struct ListToArchetype;
 
   template <typename... Cs>
-  struct TypeListToArchetype<gen::TypeList<Cs...>> {
+  struct ListToArchetype<gen::List<Cs...>> {
     using type = Archetype<Cs...>;
   };
 
@@ -196,7 +196,7 @@ export namespace ecs {
   struct WorldFromList;
 
   template <typename... Archetypes>
-  struct WorldFromList<gen::TypeList<Archetypes...>> {
-    using type = World<typename TypeListToArchetype<Archetypes>::type...>;
+  struct WorldFromList<gen::List<Archetypes...>> {
+    using type = World<typename ListToArchetype<Archetypes>::type...>;
   };
 }

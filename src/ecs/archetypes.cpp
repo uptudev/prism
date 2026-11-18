@@ -17,7 +17,7 @@ export namespace ecs {
    */
   template <typename... Cs>
   struct Archetype {
-    using Signature = gen::TypeList<Cs...>;
+    using Components = gen::List<Cs...>;
     eastl::tuple<eastl::vector<Entity>, eastl::vector<Cs>...> data;
     usize count = 0;
 
@@ -31,14 +31,14 @@ export namespace ecs {
 
   template <typename Last>
   struct ArchetypeBuilder<Last> {
-    using type = gen::TypeList<typename Last::Signature>;
+    using type = gen::List<typename Last::Components>;
   };
 
   template <typename First, typename... Rest>
   struct ArchetypeBuilder<First, Rest...> {
     using type = typename gen::AppendUnique<
       typename ArchetypeBuilder<Rest...>::type,
-      typename First::Signature
+      typename First::Components
     >::type;
   };
 
