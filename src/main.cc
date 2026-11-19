@@ -1,5 +1,5 @@
 #include <atomic>
-#include <iostream>
+#include <tuple>
 
 import core;
 import debug;
@@ -16,10 +16,12 @@ struct Bullet { using Components = List<Position, Velocity, Damage>; };
 struct MovementSystem {
   using Components = List<Position, Velocity>;
 
-  static void update(Position &pos, Velocity &vel, float dt) {
-    pos.x += vel.dx * dt;
-    pos.y += vel.dy * dt;
-    pos.z += vel.dz * dt;
+  __forceinline static void update(ecs::Ref<Position> pos, ecs::Ref<Velocity> vel, float dt) {
+    auto& [x, y, z] = pos;
+    auto& [dx, dy, dz] = vel;
+    x += dx * dt;
+    y += dy * dt;
+    z += dz * dt;
   }
 };
 
@@ -28,14 +30,13 @@ using GameWorld = ecs::WorldFromList<ecs::ArchetypeBuilder<Player, Enemy, Bullet
 
 int main() {
   auto& logger = debug::Logger::init();
-  core::FrameTimer os_timer;
-  core::FramePacer pacer(/*target_fps=*/300);
-
   auto pool = core::ThreadPool::init();
   auto world = GameWorld::create();
+  auto os_timer = core::FrameTimer::init();
+  auto pacer = core::FramePacer::init();
 
   world.spawn<Player>(Position{0.0f, 0.0f}, Velocity{2.0f, -1.0f}, Health{255}, DebugMarker{});
-  for (usize i = 0; i < 5000; ++i) {
+  for (usize i = 0; i < 500000; ++i) {
     world.spawn<Enemy>(Position{static_cast<float>(i), 0.0f}, Velocity{1.0f, 1.0f}, Health{10});
     world.spawn<Bullet>(Position{-static_cast<float>(i), 0.0f}, Velocity{1.0f, 1.0f}, Damage{1});
   }
@@ -55,8 +56,9 @@ int main() {
       frame_complete.notify_one();
     });
 
-    world.view<Position, DebugMarker>().each([dt, &logger, frame](ecs::Entity, Position& pos, DebugMarker&) {
-      logger.info("Frame ", frame, " \t| dt: ", dt, "\t| Player Position {", pos.x, ", ", pos.y, "}");
+    world.view<Position, DebugMarker>().each([dt, &logger, frame](ecs::Entity, ecs::Ref<Position> pos, ecs::Ref<DebugMarker>) {
+      auto& [x, y, z] = pos;
+      logger.info("Frame ", frame, " \t| dt: ", dt, "\t| Player Position {", x, ", ", y, "}");
     });
 
     frame_complete.wait(false, mem_acq);

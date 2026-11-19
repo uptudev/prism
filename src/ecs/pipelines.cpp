@@ -49,17 +49,16 @@ export namespace ecs {
 
     template <bool Parallel, typename SystemType, typename WorldType, typename... Cs>
     static EA_FORCE_INLINE void unpack_system_execution(WorldType& world, float dt, gen::List<Cs...>) {
-      auto dispatch = [dt](ecs::Entity entity, Cs&... components) {
-        if constexpr (requires { SystemType::update(entity, components..., dt); }) {
-          SystemType::update(entity, components..., dt);
-        } else {
-          SystemType::update(components..., dt);
-        }
-      };
-
       if constexpr (Parallel) {
-        world.template view<Cs...>().par_each(dispatch);
+        world.template view<Cs...>().template par_each<SystemType>(dt);
       } else {
+        auto dispatch = [dt](ecs::Entity entity, Cs&... components) {
+          if constexpr (requires { SystemType::update(entity, components..., dt); }) {
+            SystemType::update(entity, components..., dt);
+          } else {
+            SystemType::update(components..., dt);
+          }
+        };
         world.template view<Cs...>().each(dispatch);
       }
     }

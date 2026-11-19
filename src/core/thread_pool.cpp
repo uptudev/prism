@@ -24,19 +24,21 @@ export namespace core {
 
   bool try_push_local_job(JobQueue* queue, Job job);
   Option<Job> try_pop_local_job(JobQueue* queue);
+  void notify_workers();
 
   class ThreadPool {
-  private:
-    struct Impl;
-    std::shared_ptr<Impl> impl_ = nullptr;
-    void enqueue_job(Job job);
-    static void worker_loop(usize thread_id, std::shared_ptr<Impl> impl);
-
   public:
-    constexpr ThreadPool() = default;
+    struct Impl;
+    ThreadPool() noexcept;
     ~ThreadPool();
+    ThreadPool(ThreadPool&&) noexcept;
+    ThreadPool& operator=(ThreadPool&&) noexcept;
+    ThreadPool(const ThreadPool&) = delete;
+    ThreadPool& operator=(const ThreadPool&) = delete;
+
     static ThreadPool init();
     usize thread_count() const;
+
     template <typename Fn>
     void run(Fn &&fn) {
       if (!impl_) return;
@@ -52,5 +54,10 @@ export namespace core {
       };
       enqueue_job(Job(task_bridge, payload));
     }
+
+  private:
+    std::unique_ptr<Impl> impl_ = nullptr;
+    void enqueue_job(Job job);
+    static void worker_loop(usize thread_id, Impl* impl);
   };
 } // namespace core

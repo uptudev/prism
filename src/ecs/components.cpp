@@ -12,12 +12,7 @@ export namespace ecs {
      * this value directly causes jittery movement, so use `Velocity` instead
      * in 99% of use cases
      */
-    struct Position {
-      float x;
-      float y;
-      float z;
-      float padding_;
-    };
+    struct Position { float x, y, z; };
 
     /**
      * ecs::components::Velocity
@@ -25,12 +20,7 @@ export namespace ecs {
      * Denotes a moveable Entity. Velocity is applied every frame during the
      * physics calculation step.
      */
-    struct Velocity {
-      float dx;
-      float dy;
-      float dz;
-      float padding_;
-    };
+    struct Velocity { float dx, dy, dz; };
 
     struct Health {
       unsigned int hp;

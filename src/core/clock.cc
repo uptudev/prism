@@ -17,7 +17,7 @@ module;
 
 module clock;
 
-namespace {
+namespace core {
   inline void cpu_pause() {
 #if defined(_MSC_VER)
     _mm_pause();
@@ -27,9 +27,6 @@ namespace {
     std::this_thread::yield();
 #endif
   }
-} // namespace
-
-namespace core {
 
   FrameTimer::FrameTimer(uint32_t period_ms) : period_ms_(period_ms) {
 #if defined(_WIN32)

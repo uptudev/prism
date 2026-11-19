@@ -21,6 +21,7 @@ if(WIN32)
 endif()
 
 add_subdirectory(libs/EASTL)
+set(SNMALLOC_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 add_subdirectory(libs/snmalloc)
 
 # core subsystems
@@ -71,6 +72,19 @@ target_link_libraries(${PROJECT_NAME}
     ${PROJECT_NAME}_debug
     ${PROJECT_NAME}_ecs
 )
+
+if(MSVC)
+  foreach(tgt
+      ${PROJECT_NAME}
+      ${PROJECT_NAME}_core
+      ${PROJECT_NAME}_debug
+      ${PROJECT_NAME}_ecs)
+    target_compile_options(${tgt} PRIVATE
+      $<$<CONFIG:Release>:/arch:AVX2>
+      # $<$<CONFIG:Release>:/Qvec-report:2>
+    )
+  endforeach()
+endif()
 
 include(CheckIPOSupported)
 check_ipo_supported(RESULT lto_supported)

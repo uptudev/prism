@@ -14,8 +14,10 @@ module;
 module thread_pool;
 
 namespace {
-  constexpr usize kMaxJobs = 1024;
+  constexpr usize kMaxJobs = 4096;
   constexpr usize kMaxThreads = 128;
+
+  inline thread_local core::ThreadPool::Impl* tls_pool_impl = nullptr;
 } // namespace
 
 namespace core {
@@ -27,6 +29,11 @@ namespace core {
     JobQueue(const JobQueue&) = delete;
     JobQueue& operator=(const JobQueue&) = delete;
 
+    bool empty() const {
+      usize h = head_.load(mem_cst);
+      usize t = tail_.load(mem_cst);
+      return h >= t;
+    }
     bool push(Job job) {
       usize h = head_.load(mem_acq);
       usize t = tail_.load(mem_rlx);
@@ -34,7 +41,7 @@ namespace core {
         return false;
       }
       vector_[t & mask_].store(job, mem_rlx);
-      tail_.store(t + 1, mem_rel);
+      tail_.store(t + 1, mem_cst);
       return true;
     }
 
@@ -106,12 +113,18 @@ namespace core {
     std::mutex external_mutex;
     eastl::deque<Job> external_jobs;
     a_usize external_count{0};
-    std::atomic<uint32_t> job_signal{0};
 
-    ~Impl() {
-      shutdown.store(true, mem_rel);
-    }
+    std::atomic<uint32_t> job_signal{0};
+    std::atomic<uint32_t> sleeping_workers{0};
   };
+
+  void notify_workers() {
+    if (!tls_pool_impl) return;
+    if (tls_pool_impl->sleeping_workers.load(mem_cst) > 0) {
+      tls_pool_impl->job_signal.fetch_add(1, mem_rel);
+      tls_pool_impl->job_signal.notify_all();
+    }
+  }
 
   bool try_push_local_job(JobQueue* queue, Job job) {
     return queue ? queue->push(job) : false;
@@ -121,9 +134,10 @@ namespace core {
     return queue ? queue->pop() : None;
   }
 
-  void ThreadPool::worker_loop(usize thread_id, std::shared_ptr<ThreadPool::Impl> impl) {
+  void ThreadPool::worker_loop(usize thread_id, ThreadPool::Impl* impl) {
     auto& queue = *impl->context[thread_id].get_queue();
     tls_local_queue = &queue;
+    tls_pool_impl = impl;
 
     while (!impl->shutdown.load(mem_acq)) {
       if (auto job = queue.pop()) {
@@ -163,18 +177,32 @@ namespace core {
 
       if (!stole_work) {
         uint32_t current_signal = impl->job_signal.load(mem_acq);
-        if (impl->external_count.load(mem_rlx) == 0) {
+        impl->sleeping_workers.fetch_add(1, mem_cst);
+        bool has_work = (impl->external_count.load(mem_cst) > 0);
+        if (!has_work) {
+          for (usize i = 0; i < impl->context.size(); ++i) {
+            if (auto target_queue = impl->context[i].get_queue_ref().lock()) {
+              if (!target_queue->empty()) {
+                has_work = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!has_work && !impl->shutdown.load(mem_acq)) {
           impl->job_signal.wait(current_signal, mem_acq);
         }
+        impl->sleeping_workers.fetch_sub(1, mem_rlx);
       }
     }
 
-      tls_local_queue = nullptr;
-    }
+    tls_pool_impl = nullptr;
+    tls_local_queue = nullptr;
+  }
 
   ThreadPool ThreadPool::init() {
     ThreadPool tp;
-    tp.impl_ = std::make_shared<ThreadPool::Impl>();
+    tp.impl_ = std::make_unique<ThreadPool::Impl>();
 
     usize cores = std::thread::hardware_concurrency();
     usize threads = (cores > 1) ? (cores - 1) : 1;
@@ -185,9 +213,10 @@ namespace core {
       tp.impl_->context.push_back(ThreadContext::init(std::move(queue)));
     }
 
+    Impl* raw_impl = tp.impl_.get();
     for (usize i : std::views::iota(usize{0}, threads)) {
-      tp.impl_->threads.push_back(std::jthread([impl = tp.impl_, i]() {
-        worker_loop(i, impl);
+      tp.impl_->threads.push_back(std::jthread([raw_impl, i]() {
+        worker_loop(i, raw_impl);
       }));
     }
     return tp;
@@ -198,10 +227,12 @@ namespace core {
     {
       std::lock_guard<std::mutex> lock(impl_->external_mutex);
       impl_->external_jobs.push_back(job);
-      impl_->external_count.fetch_add(1, mem_rel);
+      impl_->external_count.fetch_add(1, mem_cst);
     }
-    impl_->job_signal.fetch_add(1, mem_rel);
-    impl_->job_signal.notify_all();
+    if (impl_->sleeping_workers.load(mem_cst) > 0) {
+      impl_->job_signal.fetch_add(1, mem_rel);
+      impl_->job_signal.notify_one();
+    }
   }
 
   usize ThreadPool::thread_count() const {
@@ -209,5 +240,14 @@ namespace core {
     return impl_->threads.size();
   }
 
-  ThreadPool::~ThreadPool() = default;
+  ThreadPool::ThreadPool() noexcept = default;
+  ThreadPool::ThreadPool(ThreadPool&&) noexcept = default;
+  ThreadPool& ThreadPool::operator=(ThreadPool&&) noexcept = default;
+  ThreadPool::~ThreadPool() {
+    if (!impl_) return;
+    impl_->shutdown.store(true, mem_rel);
+    impl_->job_signal.fetch_add(1, mem_rel);
+    impl_->job_signal.notify_all();
+    impl_->threads.clear();
+  }
 } // namespace core
