@@ -3,6 +3,9 @@ module;
 #include <memory>
 #include <utility>
 
+/**
+ * Work-stealing thread pool and per-worker Chase-Lev job queues.
+ */
 export module thread_pool;
 import aliases;
 
@@ -10,6 +13,9 @@ export namespace core {
   constexpr usize kMaxJobs = 4096;
   constexpr usize kMaxThreads = 127;
 
+  /**
+   * Type-erased callable stored directly inside lock-free ring buffers.
+   */
   class Job {
   public:
     using TaskFn = void(*)(void*);
@@ -25,10 +31,28 @@ export namespace core {
   inline thread_local JobQueue* tls_local_queue = nullptr;
   inline thread_local usize tls_worker_index = 0;
 
+  /**
+   * Pushes a job onto the calling worker's local queue.
+   * Returns `false` if `queue` is null or full (caller should run inline).
+   */
   bool try_push_local_job(JobQueue* queue, Job job);
+
+  /**
+   * Pops the most recent job (LIFO) from `queue`, or `None` if empty.
+   */
   Option<Job> try_pop_local_job(JobQueue* queue);
+
+  /**
+   * Wakes sleeping workers on the current thread's pool. No-op off-pool.
+   */
   void notify_workers();
 
+  /**
+   * Fixed-size work-stealing thread pool.
+   *
+   * External threads submit work via `run()`; workers fork sub-tasks into
+   * `tls_local_queue` and steal from peers when idle.
+   */
   class ThreadPool {
   public:
     struct Impl;
@@ -39,9 +63,16 @@ export namespace core {
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
 
+    /**
+     * Spawns `hardware_concurrency() - 1` workers (clamped to `[1, kMaxThreads]`),
+     * leaving one core for the main thread.
+     */
     static ThreadPool init();
     usize thread_count() const;
 
+    /**
+     * Queues a callable onto the external submission queue.
+     */
     template <typename Fn>
     void run(Fn &&fn) {
       if (!impl_) return;

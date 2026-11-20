@@ -3,25 +3,22 @@ module;
 #include <tuple>
 #include <EASTL/tuple.h>
 #include <type_traits>
+
+/**
+ * Compile-time type list utilities and aggregate field reflection traits.
+ */
 export module generics;
 import aliases;
 
 export namespace gen {
   /**
-   * List
-   *
-   * This is a generic dataless wrapper to store a list of types.
-   * It is used at comptime to aggregate types together for Archetypal
-   * data formatting
+   * Dataless compile-time type list used to represent component signatures and system groups.
    */
   template <typename... Ts>
   struct List {};
 
   /**
-   * Contains
-   *
-   * Checks to see if a List contains a specific Type. Used to determine
-   * whether an Archetype contains a Component, etc.
+   * Evaluates to `true` if `List` contains `T`.
    */
   template <typename T, typename List>
   struct Contains;
@@ -31,18 +28,13 @@ export namespace gen {
   : std::disjunction<std::is_same<T, Ts>...> {};
 
   /**
-   * HasAllComponents<List, QueryCs...>
-   *
-   * Returns true if the List `List` contains all types in `QueryTs`
+   * Evaluates to `true` if `List` contains every type in `QueryTs...`.
    */
   template <typename List, typename... QueryTs>
   constexpr bool HasAllComponents = (Contains<QueryTs, List>::value && ...);
 
   /**
-   * AppendUnique<List, T>
-   *
-   * Adds a type `T` to the List `List` if it isn't already in the
-   * List
+   * Appends `T` to `List` unless `T` is already present.
    */
   template <typename List, typename T>
   struct AppendUnique;
@@ -54,11 +46,14 @@ export namespace gen {
       List<Ts..., T>>;
   };
 
-  // Count aggregate fields at compile time (supports up to 8 fields; trivial to extend)
+  // Universal conversion placeholder used by `FieldCount` to probe brace-initialization arity
   struct AnyField {
     template <typename T> operator T() const;
   };
 
+  /**
+   * Computes the number of brace-initializable fields in aggregate `T` at compile time.
+   */
   template <typename T, typename = void, typename... Args>
   struct FieldCount : std::integral_constant<usize, sizeof...(Args) - 1> {};
 
@@ -66,7 +61,10 @@ export namespace gen {
   struct FieldCount<T, std::void_t<decltype(T{Args{}...})>, Args...>
   : FieldCount<T, void, Args..., AnyField> {};
 
-  // Decompose aggregate T into a tuple of field types (or references)
+  /**
+   * Reflects aggregate `T` into its SoA column types (`ValueTuple`) and row reference view (`Ref`).
+   * Supports up to 4 fields via structured bindings; 0- and 1-field types pass directly as `T&`.
+   */
   template <typename T, usize N = FieldCount<std::remove_cvref_t<T>>::value>
   struct AggregateTraits;
 
@@ -81,28 +79,28 @@ export namespace gen {
   struct AggregateTraits<T, 1> {
     static constexpr auto to_tuple(T& v) { return std::tie(v); }
     using ValueTuple = eastl::tuple<T>;
-    using Ref = T&; // Single-field components pass directly as Damage&, Health&, etc.
+    using Ref = T&; // single-field components pass directly as `Damage&`, `Health&`, etc.
   };
 
   template <typename T>
   struct AggregateTraits<T, 2> {
     static constexpr auto to_tuple(T& v) { auto& [a, b] = v; return std::tie(a, b); }
     using ValueTuple = decltype([] { T v{}; auto& [a, b] = v; return eastl::make_tuple(a, b); }());
-    using Ref = decltype(to_tuple(std::declval<T&>())); // eastl::tuple<F0&, F1&>
+    using Ref = decltype(to_tuple(std::declval<T&>())); // std::tuple<F0&, F1&>
   };
 
   template <typename T>
   struct AggregateTraits<T, 3> {
     static constexpr auto to_tuple(T& v) { auto& [a, b, c] = v; return std::tie(a, b, c); }
     using ValueTuple = decltype([] { T v{}; auto& [a, b, c] = v; return eastl::make_tuple(a, b, c); }());
-    using Ref = decltype(to_tuple(std::declval<T&>())); // eastl::tuple<F0&, F1&, F2&>
+    using Ref = decltype(to_tuple(std::declval<T&>())); // std::tuple<F0&, F1&, F2&>
   };
 
   template <typename T>
   struct AggregateTraits<T, 4> {
     static constexpr auto to_tuple(T& v) { auto& [a, b, c, d] = v; return std::tie(a, b, c, d); }
     using ValueTuple = decltype([] { T v{}; auto& [a, b, c, d] = v; return eastl::make_tuple(a, b, c, d); }());
-    using Ref = decltype(to_tuple(std::declval<T&>())); // eastl::tuple<F0&, F1&, F2&, F3&>
+    using Ref = decltype(to_tuple(std::declval<T&>())); // std::tuple<F0&, F1&, F2&, F3&>
   };
 
 } // export namespace gen

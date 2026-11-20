@@ -4,6 +4,9 @@ module;
 #include "EASTL/tuple.h"
 #include "EASTL/vector.h"
 
+/**
+ * Structure-of-Arrays (SoA) component storage and archetype table definitions.
+ */
 export module archetypes;
 import aliases;
 import entities;
@@ -13,6 +16,7 @@ using namespace gen;
 
 export namespace ecs {
 
+  /** Maps `eastl::tuple<Ts...>` to `eastl::tuple<eastl::vector<Ts>...>`. */
   template <typename Tuple>
   struct TupleToVectors;
 
@@ -21,6 +25,7 @@ export namespace ecs {
     using type = eastl::tuple<eastl::vector<Ts>...>;
   };
 
+  /** Maps `eastl::tuple<Ts...>` to `eastl::tuple<Ts* __restrict...>`. */
   template <typename Tuple>
   struct TupleToRestrictedPtrs;
 
@@ -29,6 +34,10 @@ export namespace ecs {
     using type = eastl::tuple<Ts* __restrict...>;
   };
 
+  /**
+   * Decomposes an aggregate component `T` into parallel SoA field vectors
+   * and exposes zero-copy reference views over individual rows.
+   */
   template <typename T>
   struct ComponentStorage {
     using Traits = AggregateTraits<T>;
@@ -49,6 +58,7 @@ export namespace ecs {
       }
     }
 
+    /** Removes row `index` in O(1) by overwriting it with the final element. */
     void swap_and_pop(usize index) {
       if constexpr (FieldCount<T>::value > 0) {
         eastl::apply([index](auto&... cols) {
@@ -64,18 +74,21 @@ export namespace ecs {
       }
     }
 
+    /** Returns a tuple of `__restrict` raw pointers to each field column's data. */
     Span span() {
       return eastl::apply([](auto&... cols) {
         return eastl::make_tuple(cols.data()...);
       }, columns);
     }
 
+    /** Returns a row reference (`Ref`) for entity row `i`. */
     Ref get(usize i) {
       return [&]<usize... Is>(std::index_sequence<Is...>) -> Ref {
         return make_ref(i, eastl::get<Is>(columns).data()...);
       }(std::make_index_sequence<eastl::tuple_size_v<Columns>>{});
     }
 
+    /** Unpacks a `Span` directly into `fn(ptrs...)` without stripping `__restrict`. */
     template <typename Fn>
     static EA_FORCE_INLINE decltype(auto) with_ptrs(Span s, Fn&& fn) {
       return eastl::apply([&](auto* __restrict... ptrs) -> decltype(auto) {
@@ -83,6 +96,12 @@ export namespace ecs {
       }, s);
     }
 
+    /**
+     * Builds a row reference at index `i` from raw field pointers:
+     * - 0 fields (tag): shared dummy `T&`
+     * - 1 field: direct `Field&`
+     * - N fields: `std::tuple<Fields&...>` via `std::tie`
+     */
     template <typename... Ptrs>
     static EA_FORCE_INLINE Ref make_ref(usize i, Ptrs* __restrict... ptrs) {
       if constexpr (FieldCount<T>::value == 0) {
@@ -96,14 +115,12 @@ export namespace ecs {
     }
   };
 
+  /** Row view type for component `T` (`T&` for 0-field tags, `Field&` for 1-field, `std::tuple<Fields&...>` otherwise). */
   template <typename T>
   using Ref = typename ComponentStorage<T>::Ref;
 
   /**
-   * Archetype
-   *
-   * An abstraction over groups of entities that share the same Component
-   * signature.
+   * Contiguous SoA table storing all entities that share the component signature `Cs...`.
    */
   template <typename... Cs>
   struct Archetype {
@@ -111,12 +128,26 @@ export namespace ecs {
     eastl::tuple<eastl::vector<Entity>, ComponentStorage<Cs>...> data;
     usize count = 0;
 
+    /** Returns the SoA `ComponentStorage<T>` column group for component `T`. */
     template <typename T> ComponentStorage<T>& get_row();
+
+    /** Returns the parallel vector of `Entity` IDs owning each row. */
     eastl::vector<Entity> &get_entities();
+
+    /** Appends a new entity and its components to the end of the table. */
     void spawn(Entity, Cs...);
+
+    /**
+     * Removes `row` in O(1) via swap-and-pop across all columns, returning the
+     * `Entity` that was moved into `row` so its registry location can be updated.
+     */
     Entity swap_and_pop(usize row);
   };
 
+  /**
+   * Deduplicates the `Components` type lists of `EntityTypes...` into a unique
+   * `List` of archetype signatures at compile time.
+   */
   template <typename... EntityTypes>
   struct ArchetypeBuilder;
 
@@ -133,12 +164,6 @@ export namespace ecs {
       >::type;
   };
 
-  /**
-   * std::vector<T>& get_row()
-   *
-   * returns a reference to the data for a given component within the
-   * Archetype, as a vector indexable by entity ID.
-   */
   template <typename... Cs>
   template <typename T>
   ComponentStorage<T>& Archetype<Cs...>::get_row() {
@@ -156,6 +181,7 @@ export namespace ecs {
     (get_row<Cs>().push_back(components), ...);
     ++count;
   }
+
   template <typename... Cs> Entity Archetype<Cs...>::swap_and_pop(usize row) {
     auto &entities = get_entities();
     const usize last = count - 1;

@@ -1,3 +1,8 @@
+/*
+ * Global `operator new[]` / `operator delete` overrides routing EASTL and
+ * standard allocations through `snmalloc`.
+ */
+
 #include <new>
 #include <algorithm>
 #include <cstddef>
@@ -5,33 +10,31 @@
 
 using usize = std::size_t;
 
-/*
- * This file contains overrides for default allocation behaviour to ensure EASTL
- * uses snmalloc over the default allocator.
- */
-
+// Unaligned EASTL debug/named `operator new[]` hook
 void* operator new[](
   usize size,
-  const char*, 
-  int, 
+  const char*,
+  int,
   unsigned,
-  const char*, 
+  const char*,
   int
 ) { return snmalloc::alloc(size); }
 
+// Aligned EASTL `operator new[]` hook; shifts the returned pointer when `alignment_offset` is non-zero
 void* operator new[](
   usize size,
   usize alignment,
   usize alignment_offset,
-  const char*, 
-  int, 
+  const char*,
+  int,
   unsigned,
-  const char*, 
+  const char*,
   int
 ) {
   alignment = std::max(alignment, sizeof(void*));
   if (alignment_offset == 0) return snmalloc::alloc_aligned(alignment, size);
 
+  // snmalloc tracks the base slab from any interior pointer, so `dealloc` still works on the shifted address
   usize total_size = size + alignment_offset;
   void* raw = snmalloc::alloc_aligned(alignment, total_size);
   return static_cast<char*>(raw) + alignment_offset;

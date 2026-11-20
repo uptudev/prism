@@ -5,6 +5,9 @@ module;
 #define DO(...) EA_FORCE_INLINE static void update(__VA_ARGS__)
 #define WITH(...) using Components = gen::List<__VA_ARGS__>;
 
+/**
+ * Stateless ECS systems and system-group type lists.
+ */
 export module system;
 import aliases;
 import archetypes;
@@ -18,6 +21,7 @@ using namespace ecs::components;
 
 export namespace ecs::systems {
 
+  /** Integrates `Position` by `Velocity * dt` across all movable entities. */
   struct MovementSystem {
     WITH(Position, Velocity)
     DO(ecs::Ref<Position> pos, ecs::Ref<Velocity> vel, float dt) {
@@ -29,6 +33,10 @@ export namespace ecs::systems {
     }
   };
 
+  /**
+   * Recycles bullets that cross the right boundary (`x > 1.667f`) via deferred
+   * destroy + respawn on the active worker's command bucket.
+   */
   struct BulletCleanupSystem {
     WITH(Position, Damage)
     DO(auto& world, ecs::Entity entity, ecs::Ref<Position> pos, Damage&, float) {
@@ -44,6 +52,10 @@ export namespace ecs::systems {
     }
   };
 
+  /** Ordered physics update pipeline executed each frame. */
   using PhysicsSystems = List<MovementSystem, BulletCleanupSystem>;
 
-} // namespace ecs
+} // namespace ecs::systems
+
+#undef DO
+#undef WITH

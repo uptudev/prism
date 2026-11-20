@@ -19,6 +19,7 @@ int main() {
   auto os_timer = core::FrameTimer::init();
   auto pacer = core::FramePacer::init();
 
+  // seed 1 player + 1M enemies/bullets; stagger bullet x-positions so ~5k recycle per frame
   world.spawn<Player>(Position{0.0f, 0.0f}, Velocity{2.0f, -1.0f}, Health{255}, DebugMarker{});
   for (usize i = 0; i < 500000; ++i) {
     world.spawn<Enemy>(Position{static_cast<float>(i), 0.0f}, Velocity{1.0f, 1.0f}, Health{10});
@@ -36,6 +37,7 @@ int main() {
     float dt = pacer.begin_frame();
     frame_complete.store(false, mem_rel);
 
+    // dispatch onto a worker so `tls_local_queue` and `tls_worker_index` are valid during `run_par`
     pool.run([&world, &frame_complete, dt]() {
       /* Parallelized code goes here */
       Pipeline::run_par<systems::PhysicsSystems>(world, dt);
@@ -50,6 +52,7 @@ int main() {
       logger.info("Frame ", frame, " \t| dt: ", dt, "\t| Player Position {", x, ", ", y, "}");
     });
 
+    // replay deferred destroys and spawns on the main thread after all workers finish
     auto flush_start = core::FramePacer::Clock::now();
     world.flush();
     auto flush_end = core::FramePacer::Clock::now();
@@ -60,7 +63,7 @@ int main() {
 
   usize destroyed_count = initial_count - world.entity_registry().registered();
   logger.info("Destroyed ", destroyed_count, " entities across 500 frames")
-    .info("Avg flush_destroy() time: ", (total_flush_sec / 500.0) * 1000.0, " ms/frame")
+    .info("Avg flush() time: ", (total_flush_sec / 500.0) * 1000.0, " ms/frame")
     .info("Remaining entities: ", world.entity_registry().registered());
 
   logger.success("Test succeeded!");

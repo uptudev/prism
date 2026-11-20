@@ -7,6 +7,9 @@ module;
 
 #include <EASTL/array.h>
 
+/**
+ * Buffered, allocation-free ANSI console logger built on `std::to_chars`.
+ */
 export module logger;
 import aliases;
 
@@ -15,6 +18,7 @@ export namespace debug {
   template <typename T>
   using CleanType = std::remove_cvref_t<T>;
 
+  /** Numeric types formatted via `std::to_chars` (excludes `bool` and `char`). */
   template <typename T>
   concept Arithmetic = std::is_arithmetic_v<CleanType<T>>
     && !std::same_as<CleanType<T>, bool>
@@ -32,6 +36,12 @@ export namespace debug {
     Debug,
   };
 
+  /**
+   * Buffered stderr logger interface.
+   *
+   * Formats strings and numbers into a fixed internal scratch buffer without
+   * heap allocations, flushing to `stderr` when full or on explicit `flush()`.
+   */
   struct Logger {
   public:
     Logger() = default;
@@ -39,6 +49,7 @@ export namespace debug {
     Logger& operator=(const Logger&) = delete;
     virtual ~Logger() = default;
 
+    /** Returns the process-wide singleton logger instance. */
     static Logger& init();
 
     template <std::convertible_to<std::string_view> T>
@@ -46,6 +57,7 @@ export namespace debug {
       push_str_impl(std::string_view(std::forward<T>(str)));
     }
 
+    /** Formats an arithmetic value into a 64-byte stack buffer (fixed precision for floats). */
     template <Arithmetic T>
     void push(T val, int precision = 5) {
       eastl::array<char, 64> buf;
@@ -71,11 +83,13 @@ export namespace debug {
       }
     }
 
+    /** Appends arguments to the buffer without a level prefix or trailing newline. */
     template <Loggable... Args>
     void log(Args&&... args) {
       (push_arg(std::forward<Args>(args)), ...);
     }
 
+    /** Appends arguments followed by a newline without a level prefix. */
     template <Loggable... Args>
     void logln(Args&&... args) {
       (push_arg(std::forward<Args>(args)), ...);

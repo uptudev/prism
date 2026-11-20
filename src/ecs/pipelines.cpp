@@ -3,24 +3,27 @@ module;
 #include <EASTL/type_traits.h>
 #include <EASTL/utility.h>
 
+/**
+ * Compile-time system pipeline unrolling for parallel and synchronous execution.
+ */
 export module pipelines;
 import generics;
 import entities;
 
 export namespace ecs {
   /**
-   * ecs::Pipeline
-   *
-   * A pure compile-time static aggregation runner.
-   * Completely unrolls a gen::List of stateless System structs.
+   * Unrolls a `gen::List` of stateless system structs at compile time and
+   * dispatches each system over matching archetype views.
    */
   class Pipeline {
   public:
+    /** Dispatches every system in `SystemList` sequentially, parallelizing each system's chunk iteration. */
     template <typename SystemList, typename WorldType>
     static EA_FORCE_INLINE void run_par(WorldType& world, float dt) {
       Runner<true, SystemList>::run(world, dt);
     }
 
+    /** Executes every system in `SystemList` inline on the calling thread. */
     template <typename SystemList, typename WorldType>
     static EA_FORCE_INLINE void run_sync(WorldType& world, float dt) {
       Runner<false, SystemList>::run(world, dt);
@@ -47,6 +50,7 @@ export namespace ecs {
       if constexpr (Parallel) {
         world.template view<Cs...>().template par_each<SystemType>(dt);
       } else {
+        // probe optional `world` and `entity` leading parameters in priority order
         auto dispatch = [&world, dt](ecs::Entity entity, auto&&... components) {
           if constexpr (requires { SystemType::update(world, entity, components..., dt); }) {
             SystemType::update(world, entity, components..., dt);
@@ -56,7 +60,8 @@ export namespace ecs {
             SystemType::update(entity, components..., dt);
           } else {
             SystemType::update(components..., dt);
-          }        };
+          }
+        };
         world.template view<Cs...>().each(dispatch);
       }
     }

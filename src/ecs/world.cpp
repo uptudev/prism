@@ -12,6 +12,10 @@ module;
 #include <algorithm>
 #include <utility>
 
+/**
+ * Archetype-backed ECS World, parallel chunked View queries, and per-worker
+ * deferred spawn/destroy command buffers.
+ */
 export module world;
 import thread_pool;
 import aliases;
@@ -25,6 +29,10 @@ export namespace ecs {
   template <typename WorldType, typename... QueryCs>
   class View;
 
+  /**
+   * Cache-line padded byte arena storing heterogeneously typed deferred spawn records
+   * for a single worker thread.
+   */
   struct alignas(64) SpawnBucket {
     eastl::vector<std::max_align_t> storage;
 
@@ -45,14 +53,16 @@ export namespace ecs {
     return (value + (alignment - 1)) & ~(alignment - 1);
   }
 
+  /**
+   * Header preceding each variable-size component pack inside a `SpawnBucket`.
+   */
   struct SpawnRecordHeader {
     uint32_t payload_offset;
     uint32_t next_offset;
     void (*replay)(void* world, const std::byte* data);
   };
 
-  inline thread_local eastl::array<SpawnBucket, core::kMaxThreads>* tls_spawn_buckets = nullptr;
-
+  /** Type-erased trampoline that unpacks `PackType` from `data` and spawns `EntityType`. */
   template <typename WorldType, typename EntityType, typename PackType>
   void replay_spawn_command(void* raw_world, const std::byte* data) {
     auto& world = *static_cast<WorldType*>(raw_world);
@@ -67,20 +77,15 @@ export namespace ecs {
     }
   }
 
+  /** Cache-line padded per-worker queue of entities marked for deferred destruction. */
   struct alignas(64) DestroyBucket {
     eastl::vector<Entity> entities;
   };
 
-  inline thread_local eastl::array<DestroyBucket, core::kMaxThreads>* tls_destroy_buckets = nullptr;
-
-  inline void defer_destroy(Entity e) {
-    assert((
-            "Main thread can't call `ecs::defer_destroy()`; use `world.destroy()` instead.",
-              core::tls_local_queue != nullptr));
-    if (!tls_destroy_buckets) return;
-    (*tls_destroy_buckets)[core::tls_worker_index].entities.push_back(e);
-  }
-
+  /**
+   * Recursive value pack used to serialize arbitrary component packs into a `SpawnBucket`
+   * without heap allocations or virtual dispatch.
+   */
   template <typename... Cs>
   struct TrivialPack {};
 
@@ -98,36 +103,55 @@ export namespace ecs {
       }
     }
   };
+
+  /**
+   * Owns all compile-time `Archetypes...`, the `EntityRegistry`, and per-worker
+   * deferred command buckets.
+   */
   template <typename... Archetypes>
   class World {
   public:
     template <typename WorldType, typename... QueryCs>
     friend class View;
 
-  constexpr World() = default;
-  static constexpr World create() { return World(); }
+    constexpr World() = default;
+    static constexpr World create() { return World(); }
 
-  template <typename EntityType, typename... Cs>
-  Entity spawn(Cs &&...);
-  template <typename EntityType, typename... Cs>
-  void defer_spawn(Cs &&...components);
-  void flush_spawn();
+    /** Immediately spawns an entity into the archetype matching `EntityType::Components`. */
+    template <typename EntityType, typename... Cs>
+    Entity spawn(Cs &&...);
 
-  bool destroy(Entity e);
-  void defer_destroy(Entity e);
-  void flush_destroy();
+    /** Records a spawn command into the calling worker's `SpawnBucket` (worker threads only). */
+    template <typename EntityType, typename... Cs>
+    void defer_spawn(Cs &&...components);
 
-  void flush() {
-    flush_destroy();
-    flush_spawn();
-  }
+    /** Replays all queued worker spawn buckets on the calling thread and clears them. */
+    void flush_spawn();
 
-  constexpr EntityRegistry& entity_registry() { return ent_registry_; }
-  template <typename... QueryCs>
-  auto view() { return View<World<Archetypes...>, QueryCs...>(*this); }
-  constexpr usize get_archetype_count() {
-    return eastl::tuple_size<decltype(archetypes_)>::value;
-  }
+    /** Immediately destroys `e` via swap-and-pop and recycles its ID. */
+    bool destroy(Entity e);
+
+    /** Records `e` for deletion in the calling worker's `DestroyBucket` (worker threads only). */
+    void defer_destroy(Entity e);
+
+    /** Applies all queued worker destroy buckets on the calling thread and clears them. */
+    void flush_destroy();
+
+    /** Flushes pending deferred destroys followed by pending deferred spawns. */
+    void flush() {
+      flush_destroy();
+      flush_spawn();
+    }
+
+    constexpr EntityRegistry& entity_registry() { return ent_registry_; }
+
+    /** Returns a query view over every archetype containing all of `QueryCs...`. */
+    template <typename... QueryCs>
+    auto view() { return View<World<Archetypes...>, QueryCs...>(*this); }
+
+    constexpr usize get_archetype_count() {
+      return eastl::tuple_size<decltype(archetypes_)>::value;
+    }
 
   private:
     eastl::tuple<Archetypes...> archetypes_;
@@ -140,8 +164,8 @@ export namespace ecs {
   template <typename EntityType, typename... Cs>
   void World<Archetypes...>::defer_spawn(Cs&&... components) {
     assert((
-            "Main thread can't call `world.defer_spawn()`; use `world.spawn()` instead.",
-              core::tls_local_queue != nullptr));
+      "Main thread can't call `world.defer_spawn()`; use `world.spawn()` instead.",
+      core::tls_local_queue != nullptr));
 
     using PackType = TrivialPack<std::decay_t<Cs>...>;
     constexpr usize kPayloadAlign = alignof(PackType);
@@ -158,6 +182,7 @@ export namespace ecs {
       &replay_spawn_command<World<Archetypes...>, EntityType, PackType>
     };
 
+    // memcpy the header to avoid unaligned store UB after arbitrary `PackType` alignments
     bucket.resize_bytes(next_offset);
     std::byte* base = bucket.byte_data();
     std::memcpy(base + header_offset, &header, sizeof(SpawnRecordHeader));
@@ -167,12 +192,14 @@ export namespace ecs {
   template <typename... Archetypes>
   void World<Archetypes...>::defer_destroy(Entity e) {
     assert((
-            "Main thread can't call `world.defer_destroy()`; use `world.destroy()` instead.",
-              core::tls_local_queue != nullptr));
+      "Main thread can't call `world.defer_destroy()`; use `world.destroy()` instead.",
+      core::tls_local_queue != nullptr));
     destroy_buckets_[core::tls_worker_index].entities.push_back(e);
   }
 
-
+  /**
+   * Non-owning query view matching all archetypes containing `QueryCs...`.
+   */
   template <typename WorldType, typename... QueryCs>
   class View {
     WorldType& world_;
@@ -199,7 +226,14 @@ export namespace ecs {
 
   public:
     explicit View(WorldType& w) : world_(w) {}
+
+    /** Iterates matching entities synchronously on the calling thread. */
     template <typename Fn> void each(Fn&& fn);
+
+    /**
+     * Splits matching archetypes into ~128 contiguous chunks, pushes them onto the
+     * active worker's `JobQueue`, and helps drain jobs until all chunks finish.
+     */
     template <typename SystemType> void par_each(float dt);
   };
 
@@ -268,6 +302,7 @@ export namespace ecs {
 
     core::notify_workers();
 
+    // help pop and run local chunks while waiting for stolen chunks to finish
     while (pending_jobs.load(mem_acq) > 0) {
       if (auto job = core::try_pop_local_job(local_queue)) {
         job->execute();
@@ -288,6 +323,10 @@ export namespace ecs {
     const uint32_t count = static_cast<uint32_t>(end - start);
     Entity* __restrict entities = ctx->entities + start;
 
+    /*
+     * Recursively unpack each column's `__restrict` pointers and pre-offset by `start`
+     * so the inner `uint32_t` loop stays free of 64-bit pointer arithmetic and auto-vectorizes.
+     */
     auto unpack_all = [&](auto&& self, auto&& bound_getters, auto* first_col, auto*... rest_cols) [[msvc::forceinline]] {
       first_col->with_ptrs(first_col->span(), [&](auto* __restrict... ptrs) [[msvc::forceinline]] {
         auto getter = [=, ...ptrs = (ptrs + start)](uint32_t idx) [[msvc::forceinline]] -> decltype(auto) {
@@ -300,17 +339,17 @@ export namespace ecs {
           eastl::apply([&](auto... component_getters) [[msvc::forceinline]] {
             WorldType& world = *ctx->world;
 #pragma loop(ivdep)
-for (uint32_t i = 0; i < count; ++i) {
-  if constexpr (requires { SystemType::update(world, entities[i], component_getters(i)..., dt); }) {
-    SystemType::update(world, entities[i], component_getters(i)..., dt);
-  } else if constexpr (requires { SystemType::update(world, component_getters(i)..., dt); }) {
-    SystemType::update(world, component_getters(i)..., dt);
-  } else if constexpr (requires { SystemType::update(entities[i], component_getters(i)..., dt); }) {
-    SystemType::update(entities[i], component_getters(i)..., dt);
-  } else {
-    SystemType::update(component_getters(i)..., dt);
-  }
-}
+            for (uint32_t i = 0; i < count; ++i) {
+              if constexpr (requires { SystemType::update(world, entities[i], component_getters(i)..., dt); }) {
+                SystemType::update(world, entities[i], component_getters(i)..., dt);
+              } else if constexpr (requires { SystemType::update(world, component_getters(i)..., dt); }) {
+                SystemType::update(world, component_getters(i)..., dt);
+              } else if constexpr (requires { SystemType::update(entities[i], component_getters(i)..., dt); }) {
+                SystemType::update(entities[i], component_getters(i)..., dt);
+              } else {
+                SystemType::update(component_getters(i)..., dt);
+              }
+            }
           }, next_getters);
         }
       });
@@ -424,6 +463,8 @@ for (uint32_t i = 0; i < count; ++i) {
       bucket.clear();
     }
   }
+
+  /** Converts a `gen::List<Cs...>` into its corresponding `Archetype<Cs...>` type. */
   template <typename TList>
   struct ListToArchetype;
 
@@ -432,6 +473,7 @@ for (uint32_t i = 0; i < count; ++i) {
     using type = Archetype<Cs...>;
   };
 
+  /** Instantiates a `World<Archetypes...>` from a `gen::List` of component signature lists. */
   template <typename ArchetypeList>
   struct WorldFromList;
 
@@ -439,4 +481,5 @@ for (uint32_t i = 0; i < count; ++i) {
   struct WorldFromList<gen::List<Archetypes...>> {
     using type = World<typename ListToArchetype<Archetypes>::type...>;
   };
-}
+
+} // namespace ecs

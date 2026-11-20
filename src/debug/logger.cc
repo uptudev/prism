@@ -20,6 +20,7 @@ import aliases;
 
 namespace debug {
 
+  /** Concrete `Logger` backed by a 1 KiB ring/chunk buffer writing to `std::cerr`. */
   class LoggerImpl final : public Logger {
     eastl::array<char, 1024> buffer;
     usize index = 0;
@@ -63,6 +64,7 @@ namespace debug {
     }
 
     void push_str_impl(std::string_view str) override {
+      // chunk-copy until `str` is drained, flushing whenever the 1 KiB buffer fills
       while (!str.empty()) {
         const usize remaining = buffer.size() - index;
         if (remaining == 0) {

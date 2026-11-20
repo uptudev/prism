@@ -3,15 +3,15 @@ module;
 #include <cstddef>
 #include <cstdint>
 
+/**
+ * Entity handles, archetype row locations, and intrusive free-list ID allocation.
+ */
 export module entities;
 import aliases;
 
 export namespace ecs {
   /**
-   * Entity
-   * A bare abstraction over a simple lookup id.
-   *
-   * id: the underlying unsigned size_t id value
+   * Lightweight numeric handle identifying an entity (`SIZE_MAX` denotes invalid).
    */
   struct Entity {
     usize id = static_cast<usize>(-1);
@@ -19,17 +19,18 @@ export namespace ecs {
     constexpr bool is_valid() const { return id != static_cast<usize>(-1); }
   };
 
+  /**
+   * Maps an entity ID to its owning archetype table index and dense row offset.
+   * When freed, `archetype_index == UINT32_MAX` and `row` points to the next free ID.
+   */
   struct EntityLocation {
     uint32_t archetype_index = UINT32_MAX;
     uint32_t row = UINT32_MAX;
   };
 
   /**
-   * EntityRegistry
-   * Ensures unique assignment of Entity ids, and reuses freed values.
-   *
-   * next(): generates a new Entity
-   * free(const usize): frees a given entity
+   * Allocates entity IDs and tracks their live `(archetype_index, row)` locations,
+   * recycling freed slots via an O(1) intrusive free list embedded in `locations_`.
    */
   struct EntityRegistry {
     usize next_id_ = 0;
@@ -38,10 +39,19 @@ export namespace ecs {
     eastl::vector<EntityLocation> locations_;
 
   public:
+    /** Allocates or recycles an `Entity` ID and records its initial archetype location. */
     Entity next(uint32_t archetype_index, uint32_t row);
+
+    /** Returns a pointer to `e`'s location, or `nullptr` if out-of-bounds or freed. */
     const EntityLocation* get_location(Entity e) const;
+
+    /** Updates `e`'s row offset in place (used after swap-and-pop compaction). */
     void update_row(Entity e, uint32_t new_row);
+
+    /** Marks `e` as dead and pushes its slot onto the intrusive free list. */
     bool free(Entity e);
+
+    /** Returns the number of currently alive entities. */
     usize registered() const { return alive_count_; }
   };
 } // namespace ecs

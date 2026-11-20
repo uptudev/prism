@@ -6,9 +6,10 @@ import aliases;
 namespace ecs {
   Entity EntityRegistry::next(uint32_t archetype_index, uint32_t row) {
     ++alive_count_;
+    // reuse a freed slot if available before growing `locations_`
     if (free_head_ != UINT32_MAX) {
       uint32_t id = free_head_;
-      free_head_ = locations_[id].row; // Pop next free slot from intrusive chain
+      free_head_ = locations_[id].row; // pop next free slot from intrusive chain
       locations_[id] = EntityLocation{archetype_index, row};
       return Entity{id};
     }
@@ -36,6 +37,7 @@ namespace ecs {
       return false;
     }
     --alive_count_;
+    // embed the previous `free_head_` inside `row` so freed slots need zero extra storage
     locations_[e.id] = EntityLocation{UINT32_MAX, free_head_};
     free_head_ = static_cast<uint32_t>(e.id);
     return true;

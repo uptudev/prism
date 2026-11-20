@@ -2,12 +2,20 @@ module;
 #include <chrono>
 #include <cstdint>
 
+/**
+ * OS timer resolution control and hybrid sleep/spin frame pacing.
+ */
 export module clock;
 import aliases;
 
 export namespace core {
+  /** Emits a short hardware spin-wait hint (`_mm_pause` / `pause`, or `yield` fallback). */
   inline void cpu_pause();
 
+  /**
+   * RAII guard for raising the Windows multimedia timer resolution (`timeBeginPeriod`).
+   * No-op on non-Windows platforms.
+   */
   class FrameTimer {
   public:
     ~FrameTimer();
@@ -22,15 +30,24 @@ export namespace core {
     uint32_t period_ms_;
   };
 
-  // Hybrid sleep + spin-wait frame pacer with clamped delta-time
+  /**
+   * Hybrid sleep + spin-wait frame pacer with clamped delta-time.
+   */
   class FramePacer {
   public:
     using Clock = std::chrono::steady_clock;
 
-    // Call at the start of each frame; returns clamped dt in seconds
+    /**
+     * Marks the start of a frame and returns delta-time in seconds, clamped to `max_dt`.
+     * Returns the nominal target frame duration on the very first frame.
+     */
     float begin_frame();
 
-    // Call at the end of each frame to sleep/spin until target frame boundary
+    /**
+     * Waits until the next target frame boundary.
+     * Sleeps for the bulk of the remaining window, then spin-waits the final ~200us
+     * to absorb OS scheduler wake jitter.
+     */
     void end_frame();
 
     static FramePacer init(uint32_t target_fps = 300, float max_dt = 0.05f) {

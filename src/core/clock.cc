@@ -51,6 +51,7 @@ namespace core {
     float dt = std::chrono::duration<float>(now - last_frame_time_).count();
     last_frame_time_ = now;
 
+    // avoid a giant dt spike from startup/init overhead before frame 0
     if (first_frame_) {
       dt = std::chrono::duration<float>(target_frame_time_).count();
       first_frame_ = false;
@@ -65,6 +66,7 @@ namespace core {
     auto now = Clock::now();
     if (now < next_frame_time_) {
       auto remaining = next_frame_time_ - now;
+      // yield to the OS until 200us before the deadline, then busy-spin the tail
       if (remaining > std::chrono::microseconds(200)) {
         std::this_thread::sleep_for(remaining - std::chrono::microseconds(200));
       }
@@ -72,6 +74,7 @@ namespace core {
         cpu_pause();
       }
     } else {
+      // fell behind schedule; reset target phase instead of trying to catch up
       next_frame_time_ = now;
     }
   }

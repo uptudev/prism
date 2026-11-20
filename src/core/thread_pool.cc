@@ -18,6 +18,10 @@ namespace {
 } // namespace
 
 namespace core {
+  /**
+   * Single-producer, multi-consumer Chase-Lev ring buffer.
+   * Owner pushes/pops at `tail_` (LIFO); thieves steal from `head_` (FIFO).
+   */
   class JobQueue {
   public:
     explicit JobQueue(usize power_of_two_capacity)
@@ -33,6 +37,7 @@ namespace core {
     Option<Job> steal();
 
   private:
+    // pad to separate cache lines so thieves don't invalidate owner writes
     alignas(64) a_usize head_{0};
     alignas(64) a_usize tail_{0};
     eastl::array<std::atomic<Job>, kMaxJobs> vector_;
@@ -87,6 +92,7 @@ namespace core {
 
     Option<Job> job = vector_[t & mask_].load(mem_rlx);
 
+    // last item in queue: race thieves via CAS and reset `tail_` either way
     if (h == t) {
       if (!head_.compare_exchange_strong(h, h + 1, mem_cst, mem_rlx))
         job = None;
@@ -97,6 +103,11 @@ namespace core {
   }
 
   Option<Job> JobQueue::steal() {
+    // skip the seq_cst fence when empty
+    if (head_.load(mem_rlx) >= tail_.load(mem_rlx)) {
+      return None;
+    }
+
     usize h = head_.load(mem_acq);
     std::atomic_thread_fence(mem_cst);
     usize t = tail_.load(mem_acq);
@@ -124,10 +135,8 @@ namespace core {
 
   void notify_workers() {
     if (!tls_pool_impl) return;
-    if (tls_pool_impl->sleeping_workers.load(mem_cst) > 0) {
-      tls_pool_impl->job_signal.fetch_add(1, mem_rel);
-      tls_pool_impl->job_signal.notify_all();
-    }
+    tls_pool_impl->job_signal.fetch_add(1, mem_rel);
+    tls_pool_impl->job_signal.notify_all();
   }
 
   bool try_push_local_job(JobQueue* queue, Job job) {
@@ -213,9 +222,14 @@ namespace core {
         }
       }
 
+      /*
+       * Increment `sleeping_workers` and snapshot `job_signal` before the final
+       * queue sweep so concurrent pushes either bump the signal after our snapshot
+       * or show up during the sweep (prevents missed wakeups).
+       */
       if (!stole_work) {
-        uint32_t current_signal = impl->job_signal.load(mem_acq);
         impl->sleeping_workers.fetch_add(1, mem_cst);
+        uint32_t current_signal = impl->job_signal.load(mem_cst);
         bool has_work = (impl->external_count.load(mem_cst) > 0);
         if (!has_work) {
           for (usize i = 0; i < impl->context.size(); ++i) {
