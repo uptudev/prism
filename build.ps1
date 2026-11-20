@@ -5,7 +5,7 @@ Enter-VsDevShell -VsInstallPath "C:\Program Files\Microsoft Visual Studio\2022\C
 
 
 # Configure the project
-cmake -B build -S .
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Configuration failed!"
@@ -14,7 +14,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Build the project
-cmake --build build --config Release --parallel
+cmake --build build --parallel
 
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Build failed!"

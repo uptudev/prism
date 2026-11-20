@@ -49,30 +49,36 @@ export namespace ecs {
       }
     }
 
+    void swap_and_pop(usize index) {
+      if constexpr (FieldCount<T>::value > 0) {
+        eastl::apply([index](auto&... cols) {
+          auto pop_col = [index](auto& col) {
+            const usize last = col.size() - 1;
+            if (index != last) {
+              col[index] = std::move(col[last]);
+            }
+            col.pop_back();
+          };
+          (pop_col(cols), ...);
+        }, columns);
+      }
+    }
+
     Span span() {
       return eastl::apply([](auto&... cols) {
         return eastl::make_tuple(cols.data()...);
       }, columns);
     }
 
-    static Ref at(Span s, usize i) {
-      if constexpr (FieldCount<T>::value == 0) {
-        static T dummy{};
-        return dummy;
-      } else if constexpr (std::is_lvalue_reference_v<Ref>) {
-        return eastl::get<0>(s)[i];
-      } else {
-        return eastl::apply([i](auto* __restrict... ptrs) {
-          return std::tie(ptrs[i]...);
-        }, s);
-      }
+    Ref get(usize i) {
+      return [&]<usize... Is>(std::index_sequence<Is...>) -> Ref {
+        return make_ref(i, eastl::get<Is>(columns).data()...);
+      }(std::make_index_sequence<eastl::tuple_size_v<Columns>>{});
     }
-
-    Ref get(usize i) { return at(span(), i); }
 
     template <typename Fn>
     static EA_FORCE_INLINE decltype(auto) with_ptrs(Span s, Fn&& fn) {
-      return eastl::apply([&](auto* __restrict... ptrs) {
+      return eastl::apply([&](auto* __restrict... ptrs) -> decltype(auto) {
         return fn(ptrs...);
       }, s);
     }
@@ -108,6 +114,7 @@ export namespace ecs {
     template <typename T> ComponentStorage<T>& get_row();
     eastl::vector<Entity> &get_entities();
     void spawn(Entity, Cs...);
+    Entity swap_and_pop(usize row);
   };
 
   template <typename... EntityTypes>
@@ -149,4 +156,19 @@ export namespace ecs {
     (get_row<Cs>().push_back(components), ...);
     ++count;
   }
+  template <typename... Cs> Entity Archetype<Cs...>::swap_and_pop(usize row) {
+    auto &entities = get_entities();
+    const usize last = count - 1;
+    Entity moved_entity = entities[last];
+
+    if (row != last) {
+      entities[row] = moved_entity;
+    }
+    entities.pop_back();
+
+    (get_row<Cs>().swap_and_pop(row), ...);
+    --count;
+    return moved_entity;
+  }
+
 } // namespace ecs

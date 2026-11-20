@@ -1,16 +1,44 @@
 module;
-#include <EASTL/slist.h>
-
+#include <cstdint>
 module entities;
 import aliases;
 
 namespace ecs {
-  Entity EntityRegistry::next() { return Entity(get_next_id()); }
-  void EntityRegistry::free(const usize id) { freed_.push_front(id); }
-  usize EntityRegistry::get_next_id() {
-    if (freed_.empty()) return index_++;
-    usize id = freed_.front();
-    freed_.pop_front();
-    return id;
+  Entity EntityRegistry::next(uint32_t archetype_index, uint32_t row) {
+    ++alive_count_;
+    if (free_head_ != UINT32_MAX) {
+      uint32_t id = free_head_;
+      free_head_ = locations_[id].row; // Pop next free slot from intrusive chain
+      locations_[id] = EntityLocation{archetype_index, row};
+      return Entity{id};
+    }
+
+    usize id = next_id_++;
+    locations_.push_back(EntityLocation{archetype_index, row});
+    return Entity{id};
   }
+
+  const EntityLocation* EntityRegistry::get_location(Entity e) const {
+    if (e.id >= next_id_) return nullptr;
+    const auto& loc = locations_[e.id];
+    if (loc.archetype_index == UINT32_MAX) return nullptr;
+    return &loc;
+  }
+
+  void EntityRegistry::update_row(Entity e, uint32_t new_row) {
+    if (e.id < next_id_ && locations_[e.id].archetype_index != UINT32_MAX) {
+      locations_[e.id].row = new_row;
+    }
+  }
+
+  bool EntityRegistry::free(Entity e) {
+    if (e.id >= next_id_ || locations_[e.id].archetype_index == UINT32_MAX) {
+      return false;
+    }
+    --alive_count_;
+    locations_[e.id] = EntityLocation{UINT32_MAX, free_head_};
+    free_head_ = static_cast<uint32_t>(e.id);
+    return true;
+  }
+
 } // namespace ecs

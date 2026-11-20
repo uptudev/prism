@@ -1,32 +1,16 @@
 #include <atomic>
+#include <chrono>
 #include <tuple>
 
 import core;
 import debug;
 import ecs;
 
+using namespace ecs;
 using namespace ecs::components;
 using namespace gen;
 
-// Archetype declarations
-struct Player { using Components = List<Position, Velocity, Health, DebugMarker>; };
-struct Enemy { using Components = List<Position, Velocity, Health>; };
-struct Bullet { using Components = List<Position, Velocity, Damage>; };
-
-struct MovementSystem {
-  using Components = List<Position, Velocity>;
-
-  __forceinline static void update(ecs::Ref<Position> pos, ecs::Ref<Velocity> vel, float dt) {
-    auto& [x, y, z] = pos;
-    auto& [dx, dy, dz] = vel;
-    x += dx * dt;
-    y += dy * dt;
-    z += dz * dt;
-  }
-};
-
-using PhysicsSystems = List<MovementSystem>;
-using GameWorld = ecs::WorldFromList<ecs::ArchetypeBuilder<Player, Enemy, Bullet>::type>::type;
+using GameWorld = WorldFromList<ArchetypeBuilder<Player, Enemy, Bullet>::type>::type;
 
 int main() {
   auto& logger = debug::Logger::init();
@@ -38,12 +22,14 @@ int main() {
   world.spawn<Player>(Position{0.0f, 0.0f}, Velocity{2.0f, -1.0f}, Health{255}, DebugMarker{});
   for (usize i = 0; i < 500000; ++i) {
     world.spawn<Enemy>(Position{static_cast<float>(i), 0.0f}, Velocity{1.0f, 1.0f}, Health{10});
-    world.spawn<Bullet>(Position{-static_cast<float>(i), 0.0f}, Velocity{1.0f, 1.0f}, Damage{1});
+    world.spawn<Bullet>(Position{static_cast<float>(i % 500) * 0.00333f, 0.0f}, Velocity{1.0f, 1.0f}, Damage{1});
   }
 
+  double total_flush_sec = 0.0;
+  usize initial_count = world.entity_registry().registered();
   logger.debug("Archetype count: ", world.get_archetype_count())
     .debug("Child thread count: ", pool.thread_count())
-    .debug("Entity count: ", world.entity_registry().registered());
+    .debug("Entity count: ", initial_count);
 
   std::atomic_bool frame_complete{false};
   for (usize frame = 0; frame < 500; ++frame) {
@@ -51,19 +37,31 @@ int main() {
     frame_complete.store(false, mem_rel);
 
     pool.run([&world, &frame_complete, dt]() {
-      ecs::Pipeline::run_par<PhysicsSystems>(world, dt);
+      /* Parallelized code goes here */
+      Pipeline::run_par<systems::PhysicsSystems>(world, dt);
       frame_complete.store(true, mem_rel);
       frame_complete.notify_one();
     });
+    frame_complete.wait(false, mem_acq);
 
+    /* Sync code goes here */
     world.view<Position, DebugMarker>().each([dt, &logger, frame](ecs::Entity, ecs::Ref<Position> pos, ecs::Ref<DebugMarker>) {
       auto& [x, y, z] = pos;
       logger.info("Frame ", frame, " \t| dt: ", dt, "\t| Player Position {", x, ", ", y, "}");
     });
 
-    frame_complete.wait(false, mem_acq);
+    auto flush_start = core::FramePacer::Clock::now();
+    world.flush();
+    auto flush_end = core::FramePacer::Clock::now();
+    total_flush_sec += std::chrono::duration<double>(flush_end - flush_start).count();
+
     pacer.end_frame();
   }
+
+  usize destroyed_count = initial_count - world.entity_registry().registered();
+  logger.info("Destroyed ", destroyed_count, " entities across 500 frames")
+    .info("Avg flush_destroy() time: ", (total_flush_sec / 500.0) * 1000.0, " ms/frame")
+    .info("Remaining entities: ", world.entity_registry().registered());
 
   logger.success("Test succeeded!");
   return 0;

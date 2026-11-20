@@ -79,9 +79,9 @@ export namespace gen {
 
   template <typename T>
   struct AggregateTraits<T, 1> {
-    static constexpr auto to_tuple(T& v) { auto& [a] = v; return std::tie(a); }
-    using ValueTuple = decltype([] { T v{}; auto& [a] = v; return eastl::make_tuple(a); }());
-    using Ref = T&; // Single-field components (e.g. Health, Damage) pass directly as T&
+    static constexpr auto to_tuple(T& v) { return std::tie(v); }
+    using ValueTuple = eastl::tuple<T>;
+    using Ref = T&; // Single-field components pass directly as Damage&, Health&, etc.
   };
 
   template <typename T>

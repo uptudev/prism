@@ -1,8 +1,14 @@
 module;
+#include "EASTL/array.h"
 #include "EASTL/tuple.h"
 #include "EASTL/fixed_vector.h"
+#include "EASTL/vector.h"
+#include <cassert>
+#include <cstring>
+#include <cstddef>
 #include <thread>
 #include <type_traits>
+#include <span>
 #include <algorithm>
 #include <utility>
 
@@ -19,54 +25,153 @@ export namespace ecs {
   template <typename WorldType, typename... QueryCs>
   class View;
 
+  struct alignas(64) SpawnBucket {
+    eastl::vector<std::max_align_t> storage;
+
+    usize byte_size() const noexcept { return storage.size() * sizeof(std::max_align_t); }
+    std::byte* byte_data() noexcept { return reinterpret_cast<std::byte*>(storage.data()); }
+    const std::byte* byte_data() const noexcept { return reinterpret_cast<const std::byte*>(storage.data()); }
+
+    void resize_bytes(usize new_bytes) {
+      const usize blocks = (new_bytes + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t);
+      storage.resize(blocks);
+    }
+
+    void clear() noexcept { storage.clear(); }
+    bool empty() const noexcept { return storage.empty(); }
+  };
+
+  constexpr usize align_up(usize value, usize alignment) noexcept {
+    return (value + (alignment - 1)) & ~(alignment - 1);
+  }
+
+  struct SpawnRecordHeader {
+    uint32_t payload_offset;
+    uint32_t next_offset;
+    void (*replay)(void* world, const std::byte* data);
+  };
+
+  inline thread_local eastl::array<SpawnBucket, core::kMaxThreads>* tls_spawn_buckets = nullptr;
+
+  template <typename WorldType, typename EntityType, typename PackType>
+  void replay_spawn_command(void* raw_world, const std::byte* data) {
+    auto& world = *static_cast<WorldType*>(raw_world);
+    const auto* pack = reinterpret_cast<const PackType*>(data);
+    if constexpr (std::is_empty_v<PackType>) {
+      world.template spawn<EntityType>();
+    } else {
+      pack->template replay<WorldType, EntityType>(world);
+    }
+    if constexpr (!std::is_trivially_destructible_v<PackType>) {
+      pack->~PackType();
+    }
+  }
+
+  struct alignas(64) DestroyBucket {
+    eastl::vector<Entity> entities;
+  };
+
+  inline thread_local eastl::array<DestroyBucket, core::kMaxThreads>* tls_destroy_buckets = nullptr;
+
+  inline void defer_destroy(Entity e) {
+    assert((
+            "Main thread can't call `ecs::defer_destroy()`; use `world.destroy()` instead.",
+              core::tls_local_queue != nullptr));
+    if (!tls_destroy_buckets) return;
+    (*tls_destroy_buckets)[core::tls_worker_index].entities.push_back(e);
+  }
+
+  template <typename... Cs>
+  struct TrivialPack {};
+
+  template <typename First, typename... Rest>
+  struct TrivialPack<First, Rest...> {
+    First head;
+    TrivialPack<Rest...> tail;
+
+    template <typename WorldType, typename EntityType, typename... Unpacked>
+    void replay(WorldType& world, Unpacked&&... unpacked) const {
+      if constexpr (sizeof...(Rest) > 0) {
+        tail.template replay<WorldType, EntityType>(world, std::forward<Unpacked>(unpacked)..., head);
+      } else {
+        world.template spawn<EntityType>(std::forward<Unpacked>(unpacked)..., head);
+      }
+    }
+  };
   template <typename... Archetypes>
   class World {
   public:
-    constexpr World() = default;
-    static constexpr World create() {
-      return World();
-    }
+    template <typename WorldType, typename... QueryCs>
+    friend class View;
 
-  template <typename EntityType, typename... Cs> void spawn(Cs &&...);
-  constexpr EntityRegistry& entity_registry() { return ent_registry_; }
+  constexpr World() = default;
+  static constexpr World create() { return World(); }
 
-  template <typename... QueryCs>
-  auto view() {
-    return View<World<Archetypes...>, QueryCs...>(*this);
+  template <typename EntityType, typename... Cs>
+  Entity spawn(Cs &&...);
+  template <typename EntityType, typename... Cs>
+  void defer_spawn(Cs &&...components);
+  void flush_spawn();
+
+  bool destroy(Entity e);
+  void defer_destroy(Entity e);
+  void flush_destroy();
+
+  void flush() {
+    flush_destroy();
+    flush_spawn();
   }
 
-  template <typename WorldType, typename... QueryCs>
-  friend class View;
-
+  constexpr EntityRegistry& entity_registry() { return ent_registry_; }
+  template <typename... QueryCs>
+  auto view() { return View<World<Archetypes...>, QueryCs...>(*this); }
   constexpr usize get_archetype_count() {
     return eastl::tuple_size<decltype(archetypes_)>::value;
-  };
+  }
 
   private:
     eastl::tuple<Archetypes...> archetypes_;
     EntityRegistry ent_registry_;
+    eastl::array<SpawnBucket, core::kMaxThreads> spawn_buckets_;
+    eastl::array<DestroyBucket, core::kMaxThreads> destroy_buckets_;
   };
+
   template <typename... Archetypes>
   template <typename EntityType, typename... Cs>
-  void World<Archetypes...>::spawn(Cs &&...components) {
-    eastl::apply([&](auto &...archs) {
-      bool spawned = false;
+  void World<Archetypes...>::defer_spawn(Cs&&... components) {
+    assert((
+            "Main thread can't call `world.defer_spawn()`; use `world.spawn()` instead.",
+              core::tls_local_queue != nullptr));
 
-      auto try_spawn = [&](auto &arch) {
-        using ArchSig = typename std::decay_t<decltype(arch)>::Components;
-        using TargetSig = typename EntityType::Components;
+    using PackType = TrivialPack<std::decay_t<Cs>...>;
+    constexpr usize kPayloadAlign = alignof(PackType);
+    constexpr usize kHeaderAlign = alignof(SpawnRecordHeader);
 
-        if constexpr (std::is_same_v<ArchSig, TargetSig>) {
+    auto& bucket = spawn_buckets_[core::tls_worker_index];
+    const usize header_offset = align_up(bucket.byte_size(), kHeaderAlign);
+    const usize payload_offset = align_up(header_offset + sizeof(SpawnRecordHeader), kPayloadAlign);
+    const usize next_offset = align_up(payload_offset + sizeof(PackType), kHeaderAlign);
 
-          Entity e = entity_registry().next();
-          arch.spawn(e, std::forward<Cs>(components)...);
-          spawned = true;
-        }
-      };
+    SpawnRecordHeader header{
+      static_cast<uint32_t>(payload_offset),
+      static_cast<uint32_t>(next_offset),
+      &replay_spawn_command<World<Archetypes...>, EntityType, PackType>
+    };
 
-      (try_spawn(archs), ...);
-    }, archetypes_);
-  };
+    bucket.resize_bytes(next_offset);
+    std::byte* base = bucket.byte_data();
+    std::memcpy(base + header_offset, &header, sizeof(SpawnRecordHeader));
+    new (base + payload_offset) PackType{std::forward<Cs>(components)...};
+  }
+
+  template <typename... Archetypes>
+  void World<Archetypes...>::defer_destroy(Entity e) {
+    assert((
+            "Main thread can't call `world.defer_destroy()`; use `world.destroy()` instead.",
+              core::tls_local_queue != nullptr));
+    destroy_buckets_[core::tls_worker_index].entities.push_back(e);
+  }
+
 
   template <typename WorldType, typename... QueryCs>
   class View {
@@ -74,6 +179,7 @@ export namespace ecs {
 
     struct ArchetypeContext {
       Entity* entities;
+      WorldType* world;
       eastl::tuple<ComponentStorage<QueryCs>*...> component_arrays;
       float dt;
       a_usize* pending_counter;
@@ -131,6 +237,7 @@ export namespace ecs {
 
         contexts.push_back(ArchetypeContext{
           arch.get_entities().data(),
+          &world_,
           eastl::make_tuple(&arch.template get_row<QueryCs>()...),
           dt,
           &pending_jobs
@@ -178,11 +285,12 @@ export namespace ecs {
     const float dt = ctx->dt;
     const usize start = payload->start;
     const usize end = payload->end;
-    Entity* __restrict entities = ctx->entities;
+    const uint32_t count = static_cast<uint32_t>(end - start);
+    Entity* __restrict entities = ctx->entities + start;
 
     auto unpack_all = [&](auto&& self, auto&& bound_getters, auto* first_col, auto*... rest_cols) [[msvc::forceinline]] {
       first_col->with_ptrs(first_col->span(), [&](auto* __restrict... ptrs) [[msvc::forceinline]] {
-        auto getter = [=](usize idx) [[msvc::forceinline]] {
+        auto getter = [=, ...ptrs = (ptrs + start)](uint32_t idx) [[msvc::forceinline]] -> decltype(auto) {
           return std::remove_pointer_t<decltype(first_col)>::make_ref(idx, ptrs...);
         };
         auto next_getters = eastl::tuple_cat(bound_getters, eastl::make_tuple(getter));
@@ -190,18 +298,23 @@ export namespace ecs {
           self(self, next_getters, rest_cols...);
         } else {
           eastl::apply([&](auto... component_getters) [[msvc::forceinline]] {
-            for (usize i = start; i < end; ++i) {
-              if constexpr (requires { SystemType::update(entities[i], component_getters(i)..., dt); }) {
-                SystemType::update(entities[i], component_getters(i)..., dt);
-              } else {
-                SystemType::update(component_getters(i)..., dt);
-              }
-            }
+            WorldType& world = *ctx->world;
+#pragma loop(ivdep)
+for (uint32_t i = 0; i < count; ++i) {
+  if constexpr (requires { SystemType::update(world, entities[i], component_getters(i)..., dt); }) {
+    SystemType::update(world, entities[i], component_getters(i)..., dt);
+  } else if constexpr (requires { SystemType::update(world, component_getters(i)..., dt); }) {
+    SystemType::update(world, component_getters(i)..., dt);
+  } else if constexpr (requires { SystemType::update(entities[i], component_getters(i)..., dt); }) {
+    SystemType::update(entities[i], component_getters(i)..., dt);
+  } else {
+    SystemType::update(component_getters(i)..., dt);
+  }
+}
           }, next_getters);
         }
       });
     };
-
     eastl::apply([&](ComponentStorage<QueryCs>*... raw_cols) [[msvc::forceinline]] {
       unpack_all(unpack_all, eastl::tuple<>{}, raw_cols...);
     }, ctx->component_arrays);
@@ -232,6 +345,83 @@ export namespace ecs {
           fn(entities_ptr[i], arrays->get(i)...);
         }, cols);
       }
+    }
+  }
+
+  template <typename... Archetypes>
+  template <typename EntityType, typename... Cs>
+  Entity World<Archetypes...>::spawn(Cs &&...components) {
+    Entity created{};
+
+    auto dispatch_spawn = [&]<usize... Is>(std::index_sequence<Is...>) {
+      auto try_spawn = [&]<usize I>() {
+        auto& arch = eastl::get<I>(archetypes_);
+        using ArchSig = typename std::decay_t<decltype(arch)>::Components;
+        using TargetSig = typename EntityType::Components;
+
+        if constexpr (std::is_same_v<ArchSig, TargetSig>) {
+          const uint32_t row = static_cast<uint32_t>(arch.count);
+          created = entity_registry().next(static_cast<uint32_t>(I), row);
+          arch.spawn(created, std::forward<Cs>(components)...);
+        }
+      };
+      (try_spawn.template operator()<Is>(), ...);
+    };
+
+    dispatch_spawn(std::make_index_sequence<sizeof...(Archetypes)>{});
+    return created;
+  }
+
+  template <typename... Archetypes>
+  bool World<Archetypes...>::destroy(Entity e) {
+    const EntityLocation* loc = ent_registry_.get_location(e);
+    if (!loc) return false;
+
+    const uint32_t arch_idx = loc->archetype_index;
+    const uint32_t row = loc->row;
+
+    auto dispatch_destroy = [&]<usize... Is>(std::index_sequence<Is...>) {
+      auto try_destroy = [&]<usize I>() {
+        if (arch_idx == I) {
+          auto& arch = eastl::get<I>(archetypes_);
+          Entity moved_entity = arch.swap_and_pop(row);
+          ent_registry_.update_row(moved_entity, row);
+        }
+      };
+      (try_destroy.template operator()<Is>(), ...);
+    };
+
+    dispatch_destroy(std::make_index_sequence<sizeof...(Archetypes)>{});
+    return ent_registry_.free(e);
+  }
+
+  template <typename... Archetypes>
+  void World<Archetypes...>::flush_destroy() {
+    for (auto& bucket : destroy_buckets_) {
+      if (bucket.entities.empty()) continue;
+      for (Entity e : bucket.entities) destroy(e);
+      bucket.entities.clear(); // keeps heap capacity warm
+    }
+  }
+
+  template <typename... Archetypes>
+  void World<Archetypes...>::flush_spawn() {
+    for (auto& bucket : spawn_buckets_) {
+      if (bucket.empty()) continue;
+
+      const std::byte* base = bucket.byte_data();
+      usize cursor = 0;
+      const usize end = bucket.byte_size();
+
+      while (cursor < end) {
+        SpawnRecordHeader header;
+        std::memcpy(&header, base + cursor, sizeof(SpawnRecordHeader));
+
+        header.replay(this, base + header.payload_offset);
+        cursor = header.next_offset;
+      }
+
+      bucket.clear();
     }
   }
   template <typename TList>

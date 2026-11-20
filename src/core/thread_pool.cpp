@@ -7,6 +7,8 @@ export module thread_pool;
 import aliases;
 
 export namespace core {
+  constexpr usize kMaxJobs = 4096;
+  constexpr usize kMaxThreads = 127;
 
   class Job {
   public:
@@ -21,6 +23,7 @@ export namespace core {
 
   class JobQueue;
   inline thread_local JobQueue* tls_local_queue = nullptr;
+  inline thread_local usize tls_worker_index = 0;
 
   bool try_push_local_job(JobQueue* queue, Job job);
   Option<Job> try_pop_local_job(JobQueue* queue);

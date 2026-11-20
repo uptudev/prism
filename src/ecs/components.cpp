@@ -2,6 +2,8 @@ module;
 #include <cstdint>
 export module components;
 import aliases;
+import generics;
+using namespace gen;
 export namespace ecs {
   namespace components {
 
@@ -33,4 +35,10 @@ export namespace ecs {
     struct DebugMarker {};
 
   }
+
+  using namespace components;
+
+  struct Player { using Components = List<Position, Velocity, Health, DebugMarker>; };
+  struct Enemy { using Components = List<Position, Velocity, Health>; };
+  struct Bullet { using Components = List<Position, Velocity, Damage>; };
 } // namespace ecs

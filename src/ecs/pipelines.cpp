@@ -37,11 +37,6 @@ export namespace ecs {
       }
     };
 
-    template <bool Parallel, typename WorldType, typename... Sys>
-    static EA_FORCE_INLINE void unpack_list(WorldType& world, float dt, gen::List<Sys...>) {
-      (unpack_system_signature<Parallel, Sys>(world, dt), ...);
-    }
-
     template <bool Parallel, typename SystemType, typename WorldType>
     static EA_FORCE_INLINE void unpack_system_signature(WorldType& world, float dt) {
       unpack_system_execution<Parallel, SystemType>(world, dt, typename SystemType::Components{});
@@ -52,13 +47,16 @@ export namespace ecs {
       if constexpr (Parallel) {
         world.template view<Cs...>().template par_each<SystemType>(dt);
       } else {
-        auto dispatch = [dt](ecs::Entity entity, Cs&... components) {
-          if constexpr (requires { SystemType::update(entity, components..., dt); }) {
+        auto dispatch = [&world, dt](ecs::Entity entity, auto&&... components) {
+          if constexpr (requires { SystemType::update(world, entity, components..., dt); }) {
+            SystemType::update(world, entity, components..., dt);
+          } else if constexpr (requires { SystemType::update(world, components..., dt); }) {
+            SystemType::update(world, components..., dt);
+          } else if constexpr (requires { SystemType::update(entity, components..., dt); }) {
             SystemType::update(entity, components..., dt);
           } else {
             SystemType::update(components..., dt);
-          }
-        };
+          }        };
         world.template view<Cs...>().each(dispatch);
       }
     }
