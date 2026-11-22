@@ -69,7 +69,6 @@ src/
 
 ### ECS & Core Engine
 - [ ] **Batch `flush_spawn()` / `flush_destroy()`:** Group deferred spawns by target archetype to pre-reserve column capacity once per frame, and sort/compact `DestroyBucket` rows descending to minimize random cache misses during swap-and-pop.
-- [ ] **Component mutation & archetype transitions:** Support adding/removing components on live entities (`add_component` / `remove_component` / `defer_set`) by migrating rows between archetypes.
 - [ ] **Query filters (`With<...>`, `Without<...>`, `Changed<...>`):** Extend `View` matching beyond exact component presence to support exclusion filters and change detection.
 - [ ] **Dynamic chunk sizing:** Scale `kTargetChunks` in `View::par_each` based on `pool.thread_count()` rather than a hardcoded constant (`128`), and guard against `jobs` exceeding `kMaxTotalChunks`.
 - [ ] **System dependency / stage graph:** Allow grouping systems into parallelizable stages (read/write component access sets) instead of strictly serializing every system barrier in `Pipeline::run_par`.
@@ -84,15 +83,15 @@ src/
 ### Spatial, Audio & Platform
 - [ ] **Broadphase spatial partitioning:** Flat, cache-friendly spatial hash grid or 2D/3D BVH rebuilt in parallel each physics step to avoid $O(N^2)$ collision checks.
 - [ ] **Transform hierarchy (`Parent` / `Children` + `LocalToWorld`):** Depth-sorted or dirty-flagged transform propagation pass for attached hitboxes, weapons, and camera rigs.
-- [ ] **Windowing & input layer:** Integrate SDL3 or GLFW + native Win32 message pump and input state resource.
+- [ ] **Windowing & input layer:** Integrate SDL3.
 - [ ] **Rendering backend:** Bring up a minimal Vulkan / D3D12 or WebGPU renderer driven by a `RenderSystem` querying `Position` + mesh/sprite components.
 - [ ] **Audio engine (`miniaudio` / XAudio2):** Lock-free command queue fed by an `AudioSystem` querying positional emitters (`Position` + `AudioSource`).
 
 ### Tooling & Build
 - [ ] **Debug telemetry & profiler overlay:** Frame-time histograms, per-system `Pipeline` timings, worker thread steal/pop metrics, and Dear ImGui integration.
 - [ ] **Scene serialization & hot-reload:** Binary or JSON/TOML world snapshot loader/saver leveraging `AggregateTraits` reflection to serialize component columns directly.
-- [ ] **CMake default configuration:** Set `Release` as the default build configuration for multi-config generators so accidental `Debug` (`/Od`) builds don't tank frame times.
-- [ ] **Cross-platform parity:** Verify Linux/Clang C++20 module builds and replace MSVC-specific `[[msvc::forceinline]]` / `#pragma loop(ivdep)` pragmas with portable wrappers.
+- [X] **CMake default configuration:** Set `Release` as the default build configuration for multi-config generators so accidental `Debug` (`/Od`) builds don't tank frame times.
+- [X] **Cross-platform parity:** Verify Linux/Clang C++20 module builds and replace MSVC-specific `[[msvc::forceinline]]` / `#pragma loop(ivdep)` pragmas with portable wrappers.
 
 ## License
 

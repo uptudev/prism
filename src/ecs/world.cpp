@@ -9,8 +9,27 @@ module;
 #include <thread>
 #include <type_traits>
 #include <span>
+#include <string_view>
 #include <algorithm>
 #include <utility>
+
+#if defined(_MSC_VER)
+  #define LAMBDA_FORCE_INLINE [[msvc::forceinline]]
+#elif defined(__GNUC__) || defined(__clang__)
+  #define LAMBDA_FORCE_INLINE [[gnu::always_inline]]
+#else
+  #define LAMBDA_FORCE_INLINE
+#endif
+
+#if defined(_MSC_VER)
+  #define LOOP_IVDEP __pragma(loop(ivdep))
+#elif defined(__clang__)
+  #define LOOP_IVDEP _Pragma("clang loop vectorize(enable) interleave(enable)")
+#elif defined(__GNUC__)
+  #define LOOP_IVDEP _Pragma("GCC ivdep")
+#else
+  #define LOOP_IVDEP
+#endif
 
 /**
  * Archetype-backed ECS World, parallel chunked View queries, and per-worker
@@ -28,6 +47,9 @@ export namespace ecs {
 
   template <typename WorldType, typename... QueryCs>
   class View;
+
+  template <typename... Archetypes>
+  class World;
 
   /**
    * Cache-line padded byte arena storing heterogeneously typed deferred spawn records
@@ -53,29 +75,51 @@ export namespace ecs {
     return (value + (alignment - 1)) & ~(alignment - 1);
   }
 
+  /** Compile-time 64-bit FNV-1a type signature ID for matching `EntityType::Components` to an `Archetype`. */
+  template <typename T>
+  constexpr uint64_t type_id() noexcept {
+#if defined(_MSC_VER)
+    constexpr std::string_view name = __FUNCSIG__;
+#else
+    constexpr std::string_view name = __PRETTY_FUNCTION__;
+#endif
+    uint64_t hash = 14695981039346656037ull;
+    for (char c : name) {
+      hash ^= static_cast<uint8_t>(c);
+      hash *= 1099511628211ull;
+    }
+    return hash;
+  }
+
+  /**
+   * Non-owning table of raw archetype pointers + `EntityRegistry*` owned by `World`.
+   * Allows `Commands` to resolve `EntityType`'s target archetype in O(1) without `WorldType`.
+   */
+  struct WorldTable {
+    EntityRegistry* registry = nullptr;
+    void* const* archetypes = nullptr;
+    const uint64_t* sig_hashes = nullptr;
+    usize archetype_count = 0;
+
+    template <typename TargetSig>
+    usize find_archetype_index() const noexcept {
+      constexpr uint64_t target = type_id<TargetSig>();
+      for (usize i = 0; i < archetype_count; ++i) {
+        if (sig_hashes[i] == target) return i;
+      }
+      return static_cast<usize>(-1);
+    }
+  };
+
   /**
    * Header preceding each variable-size component pack inside a `SpawnBucket`.
    */
   struct SpawnRecordHeader {
     uint32_t payload_offset;
     uint32_t next_offset;
-    void (*replay)(void* world, const std::byte* data);
+    uint32_t arch_idx;
+    void (*replay)(const WorldTable& table, uint32_t arch_idx, const std::byte* data);
   };
-
-  /** Type-erased trampoline that unpacks `PackType` from `data` and spawns `EntityType`. */
-  template <typename WorldType, typename EntityType, typename PackType>
-  void replay_spawn_command(void* raw_world, const std::byte* data) {
-    auto& world = *static_cast<WorldType*>(raw_world);
-    const auto* pack = reinterpret_cast<const PackType*>(data);
-    if constexpr (std::is_empty_v<PackType>) {
-      world.template spawn<EntityType>();
-    } else {
-      pack->template replay<WorldType, EntityType>(world);
-    }
-    if constexpr (!std::is_trivially_destructible_v<PackType>) {
-      pack->~PackType();
-    }
-  }
 
   /** Cache-line padded per-worker queue of entities marked for deferred destruction. */
   struct alignas(64) DestroyBucket {
@@ -94,16 +138,103 @@ export namespace ecs {
     First head;
     TrivialPack<Rest...> tail;
 
-    template <typename WorldType, typename EntityType, typename... Unpacked>
-    void replay(WorldType& world, Unpacked&&... unpacked) const {
+    template <typename ArchType, typename... Unpacked>
+    void replay_to_arch(ArchType& arch, Entity id, Unpacked&&... unpacked) const {
       if constexpr (sizeof...(Rest) > 0) {
-        tail.template replay<WorldType, EntityType>(world, std::forward<Unpacked>(unpacked)..., head);
+        tail.replay_to_arch(arch, id, std::forward<Unpacked>(unpacked)..., head);
       } else {
-        world.template spawn<EntityType>(std::forward<Unpacked>(unpacked)..., head);
+        arch.spawn(id, std::forward<Unpacked>(unpacked)..., head);
       }
     }
   };
 
+  /** Converts a `gen::List<Cs...>` into its corresponding `Archetype<Cs...>` type. */
+  template <typename TList>
+  struct ListToArchetype;
+
+  template <typename... Cs>
+  struct ListToArchetype<gen::List<Cs...>> {
+    using type = Archetype<Cs...>;
+  };
+
+  /** Instantiates a `World<Archetypes...>` from a `gen::List` of component signature lists. */
+  template <typename ArchetypeList>
+  struct WorldFromList;
+
+  template <typename... Archetypes>
+  struct WorldFromList<gen::List<Archetypes...>> {
+    using type = World<typename ListToArchetype<Archetypes>::type...>;
+  };
+
+  /**
+   * Concrete per-worker command buffer passed to systems.
+   * No `.template` needed: call `cmd.spawn<Bullet>(...)` and `cmd.destroy(e)` directly.
+   */
+  class Commands {
+  public:
+    constexpr Commands(SpawnBucket* spawn_bucket, DestroyBucket* destroy_bucket, const WorldTable* table) noexcept
+      : spawn_bucket_(spawn_bucket), destroy_bucket_(destroy_bucket), table_(table) {}
+
+    template <typename EntityType, typename... Cs>
+    void spawn(Cs&&... components) const {
+      assert(("Main thread can't call `cmd.spawn()`; use `world.spawn()` instead.", spawn_bucket_ != nullptr));
+
+      using TargetSig = typename EntityType::Components;
+      using TargetArch = typename ListToArchetype<TargetSig>::type;
+      using PackType = TrivialPack<std::decay_t<Cs>...>;
+
+      static const uint32_t arch_idx = static_cast<uint32_t>(table_->find_archetype_index<TargetSig>());
+      assert(("EntityType archetype not registered in World.", arch_idx != static_cast<uint32_t>(-1)));
+
+      constexpr usize kPayloadAlign = alignof(PackType);
+      constexpr usize kHeaderAlign = alignof(SpawnRecordHeader);
+
+      const usize header_offset = align_up(spawn_bucket_->byte_size(), kHeaderAlign);
+      const usize payload_offset = align_up(header_offset + sizeof(SpawnRecordHeader), kPayloadAlign);
+      const usize next_offset = align_up(payload_offset + sizeof(PackType), kHeaderAlign);
+
+      SpawnRecordHeader header{
+        static_cast<uint32_t>(payload_offset),
+        static_cast<uint32_t>(next_offset),
+        arch_idx,
+        &replay_direct<TargetArch, PackType>
+      };
+
+      // memcpy the header to avoid unaligned store UB after arbitrary `PackType` alignments
+      spawn_bucket_->resize_bytes(next_offset);
+      std::byte* base = spawn_bucket_->byte_data();
+      std::memcpy(base + header_offset, &header, sizeof(SpawnRecordHeader));
+      new (base + payload_offset) PackType{std::forward<Cs>(components)...};
+    }
+
+    void destroy(Entity e) const {
+      assert(("Main thread can't call `cmd.destroy()`; use `world.destroy()` instead.", destroy_bucket_ != nullptr));
+      destroy_bucket_->entities.push_back(e);
+    }
+
+  private:
+    template <typename TargetArch, typename PackType>
+    static void replay_direct(const WorldTable& table, uint32_t arch_idx, const std::byte* data) {
+      auto& arch = *static_cast<TargetArch*>(table.archetypes[arch_idx]);
+      const auto* pack = reinterpret_cast<const PackType*>(data);
+
+      const uint32_t row = static_cast<uint32_t>(arch.count);
+      Entity created = table.registry->next(arch_idx, row);
+
+      if constexpr (std::is_empty_v<PackType>) {
+        arch.spawn(created);
+      } else {
+        pack->replay_to_arch(arch, created);
+      }
+      if constexpr (!std::is_trivially_destructible_v<PackType>) {
+        pack->~PackType();
+      }
+    }
+
+    SpawnBucket* spawn_bucket_;
+    DestroyBucket* destroy_bucket_;
+    const WorldTable* table_;
+  };
   /**
    * Owns all compile-time `Archetypes...`, the `EntityRegistry`, and per-worker
    * deferred command buckets.
@@ -114,8 +245,30 @@ export namespace ecs {
     template <typename WorldType, typename... QueryCs>
     friend class View;
 
-    constexpr World() = default;
-    static constexpr World create() { return World(); }
+    World() noexcept { sync_table(); }
+    static World create() noexcept { return World(); }
+
+    World(World&& other) noexcept
+      : archetypes_(std::move(other.archetypes_)),
+        ent_registry_(std::move(other.ent_registry_)),
+        spawn_buckets_(std::move(other.spawn_buckets_)),
+        destroy_buckets_(std::move(other.destroy_buckets_)) {
+      sync_table();
+    }
+
+    World& operator=(World&& other) noexcept {
+      if (this != &other) {
+        archetypes_ = std::move(other.archetypes_);
+        ent_registry_ = std::move(other.ent_registry_);
+        spawn_buckets_ = std::move(other.spawn_buckets_);
+        destroy_buckets_ = std::move(other.destroy_buckets_);
+        sync_table();
+      }
+      return *this;
+    }
+
+    World(const World&) = delete;
+    World& operator=(const World&) = delete;
 
     /** Immediately spawns an entity into the archetype matching `EntityType::Components`. */
     template <typename EntityType, typename... Cs>
@@ -123,7 +276,9 @@ export namespace ecs {
 
     /** Records a spawn command into the calling worker's `SpawnBucket` (worker threads only). */
     template <typename EntityType, typename... Cs>
-    void defer_spawn(Cs &&...components);
+    void defer_spawn(Cs &&...components) {
+      commands().template spawn<EntityType>(std::forward<Cs>(components)...);
+    }
 
     /** Replays all queued worker spawn buckets on the calling thread and clears them. */
     void flush_spawn();
@@ -132,7 +287,9 @@ export namespace ecs {
     bool destroy(Entity e);
 
     /** Records `e` for deletion in the calling worker's `DestroyBucket` (worker threads only). */
-    void defer_destroy(Entity e);
+    void defer_destroy(Entity e) {
+      commands().destroy(e);
+    }
 
     /** Applies all queued worker destroy buckets on the calling thread and clears them. */
     void flush_destroy();
@@ -141,6 +298,12 @@ export namespace ecs {
     void flush() {
       flush_destroy();
       flush_spawn();
+    }
+
+    /** Returns a `Commands` buffer targeting the calling thread's deferred buckets. */
+    Commands commands() noexcept {
+      const usize idx = core::tls_local_queue ? core::tls_worker_index : 0;
+      return Commands{&spawn_buckets_[idx], &destroy_buckets_[idx], &table_};
     }
 
     constexpr EntityRegistry& entity_registry() { return ent_registry_; }
@@ -154,48 +317,24 @@ export namespace ecs {
     }
 
   private:
+    void sync_table() noexcept {
+      [&]<usize... Is>(std::index_sequence<Is...>) {
+        ((arch_ptrs_[Is] = &eastl::get<Is>(archetypes_)), ...);
+      }(std::make_index_sequence<sizeof...(Archetypes)>{});
+      table_ = WorldTable{&ent_registry_, arch_ptrs_.data(), kSigHashes.data(), sizeof...(Archetypes)};
+    }
+
+    static constexpr eastl::array<uint64_t, sizeof...(Archetypes)> kSigHashes{
+      type_id<typename Archetypes::Components>()...
+    };
+
     eastl::tuple<Archetypes...> archetypes_;
     EntityRegistry ent_registry_;
+    eastl::array<void*, sizeof...(Archetypes)> arch_ptrs_{};
+    WorldTable table_{};
     eastl::array<SpawnBucket, core::kMaxThreads> spawn_buckets_;
     eastl::array<DestroyBucket, core::kMaxThreads> destroy_buckets_;
   };
-
-  template <typename... Archetypes>
-  template <typename EntityType, typename... Cs>
-  void World<Archetypes...>::defer_spawn(Cs&&... components) {
-    assert((
-      "Main thread can't call `world.defer_spawn()`; use `world.spawn()` instead.",
-      core::tls_local_queue != nullptr));
-
-    using PackType = TrivialPack<std::decay_t<Cs>...>;
-    constexpr usize kPayloadAlign = alignof(PackType);
-    constexpr usize kHeaderAlign = alignof(SpawnRecordHeader);
-
-    auto& bucket = spawn_buckets_[core::tls_worker_index];
-    const usize header_offset = align_up(bucket.byte_size(), kHeaderAlign);
-    const usize payload_offset = align_up(header_offset + sizeof(SpawnRecordHeader), kPayloadAlign);
-    const usize next_offset = align_up(payload_offset + sizeof(PackType), kHeaderAlign);
-
-    SpawnRecordHeader header{
-      static_cast<uint32_t>(payload_offset),
-      static_cast<uint32_t>(next_offset),
-      &replay_spawn_command<World<Archetypes...>, EntityType, PackType>
-    };
-
-    // memcpy the header to avoid unaligned store UB after arbitrary `PackType` alignments
-    bucket.resize_bytes(next_offset);
-    std::byte* base = bucket.byte_data();
-    std::memcpy(base + header_offset, &header, sizeof(SpawnRecordHeader));
-    new (base + payload_offset) PackType{std::forward<Cs>(components)...};
-  }
-
-  template <typename... Archetypes>
-  void World<Archetypes...>::defer_destroy(Entity e) {
-    assert((
-      "Main thread can't call `world.defer_destroy()`; use `world.destroy()` instead.",
-      core::tls_local_queue != nullptr));
-    destroy_buckets_[core::tls_worker_index].entities.push_back(e);
-  }
 
   /**
    * Non-owning query view matching all archetypes containing `QueryCs...`.
@@ -236,7 +375,6 @@ export namespace ecs {
      */
     template <typename SystemType> void par_each(float dt);
   };
-
   template <typename WorldType, typename... QueryCs>
   template <typename SystemType>
   void View<WorldType, QueryCs...>::par_each(float dt) {
@@ -256,7 +394,9 @@ export namespace ecs {
 
     constexpr usize kMinChunkSize = 64;
     constexpr usize kTargetChunks = 128;
-    const usize chunk_size = std::max(kMinChunkSize, (total_matching_entities + kTargetChunks - 1) / kTargetChunks);
+    const usize raw_chunk = std::max(kMinChunkSize, (total_matching_entities + kTargetChunks - 1) / kTargetChunks);
+    const usize chunk_size = align_up(raw_chunk, 16);
+
 
     a_usize pending_jobs{0};
     core::JobQueue* local_queue = core::tls_local_queue;
@@ -327,34 +467,46 @@ export namespace ecs {
      * Recursively unpack each column's `__restrict` pointers and pre-offset by `start`
      * so the inner `uint32_t` loop stays free of 64-bit pointer arithmetic and auto-vectorizes.
      */
-    auto unpack_all = [&](auto&& self, auto&& bound_getters, auto* first_col, auto*... rest_cols) [[msvc::forceinline]] {
-      first_col->with_ptrs(first_col->span(), [&](auto* __restrict... ptrs) [[msvc::forceinline]] {
-        auto getter = [=, ...ptrs = (ptrs + start)](uint32_t idx) [[msvc::forceinline]] -> decltype(auto) {
+    auto unpack_all = [&](auto&& self, auto&& bound_getters, auto* first_col, auto*... rest_cols) LAMBDA_FORCE_INLINE {
+      first_col->with_ptrs(first_col->span(), [&](auto* __restrict... ptrs) LAMBDA_FORCE_INLINE {
+        auto getter = [=, ...ptrs = (ptrs + start)](uint32_t idx) LAMBDA_FORCE_INLINE -> decltype(auto) {
           return std::remove_pointer_t<decltype(first_col)>::make_ref(idx, ptrs...);
         };
         auto next_getters = eastl::tuple_cat(bound_getters, eastl::make_tuple(getter));
         if constexpr (sizeof...(rest_cols) > 0) {
           self(self, next_getters, rest_cols...);
         } else {
-          eastl::apply([&](auto... component_getters) [[msvc::forceinline]] {
-            WorldType& world = *ctx->world;
-#pragma loop(ivdep)
-            for (uint32_t i = 0; i < count; ++i) {
-              if constexpr (requires { SystemType::update(world, entities[i], component_getters(i)..., dt); }) {
-                SystemType::update(world, entities[i], component_getters(i)..., dt);
-              } else if constexpr (requires { SystemType::update(world, component_getters(i)..., dt); }) {
-                SystemType::update(world, component_getters(i)..., dt);
-              } else if constexpr (requires { SystemType::update(entities[i], component_getters(i)..., dt); }) {
-                SystemType::update(entities[i], component_getters(i)..., dt);
-              } else {
-                SystemType::update(component_getters(i)..., dt);
+          eastl::apply([&](auto... component_getters) LAMBDA_FORCE_INLINE {
+            const uint32_t n = count;
+            const float local_dt = dt;
+            if constexpr (requires { SystemType::update(std::declval<Commands>(), entities[0], component_getters(0)..., local_dt); }) {
+              Commands cmd = ctx->world->commands();
+              LOOP_IVDEP
+              for (uint32_t i = 0; i < n; ++i) {
+                SystemType::update(cmd, entities[i], component_getters(i)..., local_dt);
+              }
+            } else if constexpr (requires { SystemType::update(std::declval<Commands>(), component_getters(0)..., local_dt); }) {
+              Commands cmd = ctx->world->commands();
+              LOOP_IVDEP
+              for (uint32_t i = 0; i < n; ++i) {
+                SystemType::update(cmd, component_getters(i)..., local_dt);
+              }
+            } else if constexpr (requires { SystemType::update(entities[0], component_getters(0)..., local_dt); }) {
+              LOOP_IVDEP
+              for (uint32_t i = 0; i < n; ++i) {
+                SystemType::update(entities[i], component_getters(i)..., local_dt);
+              }
+            } else {
+              LOOP_IVDEP
+              for (uint32_t i = 0; i < n; ++i) {
+                SystemType::update(component_getters(i)..., local_dt);
               }
             }
           }, next_getters);
         }
       });
     };
-    eastl::apply([&](ComponentStorage<QueryCs>*... raw_cols) [[msvc::forceinline]] {
+    eastl::apply([&](ComponentStorage<QueryCs>*... raw_cols) LAMBDA_FORCE_INLINE {
       unpack_all(unpack_all, eastl::tuple<>{}, raw_cols...);
     }, ctx->component_arrays);
 
@@ -456,30 +608,12 @@ export namespace ecs {
         SpawnRecordHeader header;
         std::memcpy(&header, base + cursor, sizeof(SpawnRecordHeader));
 
-        header.replay(this, base + header.payload_offset);
+        header.replay(table_, header.arch_idx, base + header.payload_offset);
         cursor = header.next_offset;
       }
 
       bucket.clear();
     }
   }
-
-  /** Converts a `gen::List<Cs...>` into its corresponding `Archetype<Cs...>` type. */
-  template <typename TList>
-  struct ListToArchetype;
-
-  template <typename... Cs>
-  struct ListToArchetype<gen::List<Cs...>> {
-    using type = Archetype<Cs...>;
-  };
-
-  /** Instantiates a `World<Archetypes...>` from a `gen::List` of component signature lists. */
-  template <typename ArchetypeList>
-  struct WorldFromList;
-
-  template <typename... Archetypes>
-  struct WorldFromList<gen::List<Archetypes...>> {
-    using type = World<typename ListToArchetype<Archetypes>::type...>;
-  };
 
 } // namespace ecs

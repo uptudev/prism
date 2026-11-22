@@ -36,14 +36,17 @@ export namespace ecs::systems {
   /**
    * Recycles bullets that cross the right boundary (`x > 1.667f`) via deferred
    * destroy + respawn on the active worker's command bucket.
+   *
+   * WorldType is known at compile time, but not yet, so `world` is auto&.
+   * This is eldritch yet the C++ compiler loves it.
    */
   struct BulletCleanupSystem {
     WITH(Position, Damage)
-    DO(auto& world, ecs::Entity entity, ecs::Ref<Position> pos, Damage&, float) {
+    DO(ecs::Commands cmd, ecs::Entity entity, ecs::Ref<Position> pos, Damage&, float) {
       auto& [x, y, z] = pos;
       if (x > 1.667f) {
-        world.defer_destroy(entity);
-        world.template defer_spawn<Bullet>(
+        cmd.destroy(entity);
+        cmd.spawn<Bullet>(
           Position{0.0f, y, z},
           Velocity{1.0f, 1.0f, 0.0f},
           Damage{1}

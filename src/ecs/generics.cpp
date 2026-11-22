@@ -1,5 +1,5 @@
-// c++ templating hurts me
 module;
+#include "EABase/config/eacompilertraits.h"
 #include <tuple>
 #include <EASTL/tuple.h>
 #include <type_traits>
@@ -23,9 +23,8 @@ export namespace gen {
   template <typename T, typename List>
   struct Contains;
   template <typename T, typename... Ts>
-  struct Contains
-    <T, List<Ts...>>
-  : std::disjunction<std::is_same<T, Ts>...> {};
+  struct Contains<T, List<Ts...>>
+    : std::disjunction<std::is_same<T, Ts>...> {};
 
   /**
    * Evaluates to `true` if `List` contains every type in `QueryTs...`.
@@ -48,7 +47,9 @@ export namespace gen {
 
   // Universal conversion placeholder used by `FieldCount` to probe brace-initialization arity
   struct AnyField {
-    template <typename T> operator T() const;
+    template <typename T>
+    requires (!std::is_aggregate_v<std::remove_cvref_t<T>>) // prevents brace-elision into nested structs
+    operator T() const;
   };
 
   /**
@@ -59,7 +60,15 @@ export namespace gen {
 
   template <typename T, typename... Args>
   struct FieldCount<T, std::void_t<decltype(T{Args{}...})>, Args...>
-  : FieldCount<T, void, Args..., AnyField> {};
+    : FieldCount<T, void, Args..., AnyField> {};
+
+  template <typename Tuple>
+  struct TupleRemoveRef;
+
+  template <typename... Ts>
+  struct TupleRemoveRef<std::tuple<Ts...>> {
+    using type = eastl::tuple<std::remove_reference_t<Ts>...>;
+  };
 
   /**
    * Reflects aggregate `T` into its SoA column types (`ValueTuple`) and row reference view (`Ref`).
@@ -70,37 +79,37 @@ export namespace gen {
 
   template <typename T>
   struct AggregateTraits<T, 0> {
-    static constexpr auto to_tuple(T&) { return std::tuple<>{}; }
+    EA_FORCE_INLINE static constexpr auto to_tuple(T&) noexcept { return std::tuple<>{}; }
     using ValueTuple = eastl::tuple<>;
     using Ref = T&;
   };
 
   template <typename T>
   struct AggregateTraits<T, 1> {
-    static constexpr auto to_tuple(T& v) { return std::tie(v); }
+    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { return std::tie(v); }
     using ValueTuple = eastl::tuple<T>;
     using Ref = T&; // single-field components pass directly as `Damage&`, `Health&`, etc.
   };
 
   template <typename T>
   struct AggregateTraits<T, 2> {
-    static constexpr auto to_tuple(T& v) { auto& [a, b] = v; return std::tie(a, b); }
-    using ValueTuple = decltype([] { T v{}; auto& [a, b] = v; return eastl::make_tuple(a, b); }());
+    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { auto& [a, b] = v; return std::tie(a, b); }
     using Ref = decltype(to_tuple(std::declval<T&>())); // std::tuple<F0&, F1&>
+    using ValueTuple = typename TupleRemoveRef<Ref>::type;
   };
 
   template <typename T>
   struct AggregateTraits<T, 3> {
-    static constexpr auto to_tuple(T& v) { auto& [a, b, c] = v; return std::tie(a, b, c); }
-    using ValueTuple = decltype([] { T v{}; auto& [a, b, c] = v; return eastl::make_tuple(a, b, c); }());
+    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { auto& [a, b, c] = v; return std::tie(a, b, c); }
     using Ref = decltype(to_tuple(std::declval<T&>())); // std::tuple<F0&, F1&, F2&>
+    using ValueTuple = typename TupleRemoveRef<Ref>::type;
   };
 
   template <typename T>
   struct AggregateTraits<T, 4> {
-    static constexpr auto to_tuple(T& v) { auto& [a, b, c, d] = v; return std::tie(a, b, c, d); }
-    using ValueTuple = decltype([] { T v{}; auto& [a, b, c, d] = v; return eastl::make_tuple(a, b, c, d); }());
+    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { auto& [a, b, c, d] = v; return std::tie(a, b, c, d); }
     using Ref = decltype(to_tuple(std::declval<T&>())); // std::tuple<F0&, F1&, F2&, F3&>
+    using ValueTuple = typename TupleRemoveRef<Ref>::type;
   };
 
 } // export namespace gen

@@ -37,10 +37,15 @@ target_sources(${PROJECT_NAME}
 target_link_libraries(${PROJECT_NAME} PRIVATE EASTL snmalloc)
 
 if(MSVC)
-    target_compile_options(${PROJECT_NAME} PRIVATE
-      $<$<CONFIG:Release>:/arch:AVX2>
-      # $<$<CONFIG:Release>:/Qvec-report:2>
-    )
+  target_compile_options(${PROJECT_NAME} PRIVATE
+    $<$<CONFIG:Release>:/arch:AVX2>
+    # $<$<CONFIG:Release>:/Qvec-report:2>
+  )
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(${PROJECT_NAME} PRIVATE
+    $<$<CONFIG:Release>:-mavx2 -mfma>
+    # $<$<CONFIG:Release>:-Rpass=loop-vectorize>
+  )
 endif()
 
 include(CheckIPOSupported)

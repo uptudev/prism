@@ -50,12 +50,13 @@ export namespace ecs {
       if constexpr (Parallel) {
         world.template view<Cs...>().template par_each<SystemType>(dt);
       } else {
-        // probe optional `world` and `entity` leading parameters in priority order
-        auto dispatch = [&world, dt](ecs::Entity entity, auto&&... components) {
-          if constexpr (requires { SystemType::update(world, entity, components..., dt); }) {
-            SystemType::update(world, entity, components..., dt);
-          } else if constexpr (requires { SystemType::update(world, components..., dt); }) {
-            SystemType::update(world, components..., dt);
+        auto cmd = world.commands();
+        // probe optional `cmd` and `entity` leading parameters in priority order
+        auto dispatch = [cmd, dt](ecs::Entity entity, auto&&... components) {
+          if constexpr (requires { SystemType::update(cmd, entity, components..., dt); }) {
+            SystemType::update(cmd, entity, components..., dt);
+          } else if constexpr (requires { SystemType::update(cmd, components..., dt); }) {
+            SystemType::update(cmd, components..., dt);
           } else if constexpr (requires { SystemType::update(entity, components..., dt); }) {
             SystemType::update(entity, components..., dt);
           } else {

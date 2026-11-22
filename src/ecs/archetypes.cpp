@@ -1,8 +1,18 @@
 module;
 #include <cstddef>
 #include <tuple>
+
+#include "EABase/eabase.h"
 #include "EASTL/tuple.h"
 #include "EASTL/vector.h"
+
+#if defined(_MSC_VER)
+  #define LAMBDA_FORCE_INLINE [[msvc::forceinline]]
+#elif defined(__GNUC__) || defined(__clang__)
+  #define LAMBDA_FORCE_INLINE [[gnu::always_inline]]
+#else
+  #define LAMBDA_FORCE_INLINE
+#endif
 
 /**
  * Structure-of-Arrays (SoA) component storage and archetype table definitions.
@@ -25,13 +35,13 @@ export namespace ecs {
     using type = eastl::tuple<eastl::vector<Ts>...>;
   };
 
-  /** Maps `eastl::tuple<Ts...>` to `eastl::tuple<Ts* __restrict...>`. */
+  /** Maps `eastl::tuple<Ts...>` to `eastl::tuple<Ts*...>`. */
   template <typename Tuple>
-  struct TupleToRestrictedPtrs;
+  struct TupleToPtrs;
 
   template <typename... Ts>
-  struct TupleToRestrictedPtrs<eastl::tuple<Ts...>> {
-    using type = eastl::tuple<Ts* __restrict...>;
+  struct TupleToPtrs<eastl::tuple<Ts...>> {
+    using type = eastl::tuple<Ts*...>;
   };
 
   /**
@@ -43,7 +53,7 @@ export namespace ecs {
     using Traits = AggregateTraits<T>;
     using Ref = typename Traits::Ref;
     using Columns = typename TupleToVectors<typename Traits::ValueTuple>::type;
-    using Span = typename TupleToRestrictedPtrs<typename Traits::ValueTuple>::type;
+    using Span = typename TupleToPtrs<typename Traits::ValueTuple>::type;
 
     Columns columns;
 
@@ -74,7 +84,7 @@ export namespace ecs {
       }
     }
 
-    /** Returns a tuple of `__restrict` raw pointers to each field column's data. */
+    /** Returns a tuple of raw pointers to each field column's data. */
     Span span() {
       return eastl::apply([](auto&... cols) {
         return eastl::make_tuple(cols.data()...);
@@ -84,15 +94,15 @@ export namespace ecs {
     /** Returns a row reference (`Ref`) for entity row `i`. */
     Ref get(usize i) {
       return [&]<usize... Is>(std::index_sequence<Is...>) -> Ref {
-        return make_ref(i, eastl::get<Is>(columns).data()...);
+        return make_ref(static_cast<uint32_t>(i), eastl::get<Is>(columns).data()...);
       }(std::make_index_sequence<eastl::tuple_size_v<Columns>>{});
     }
 
     /** Unpacks a `Span` directly into `fn(ptrs...)` without stripping `__restrict`. */
     template <typename Fn>
-    static EA_FORCE_INLINE decltype(auto) with_ptrs(Span s, Fn&& fn) {
-      return eastl::apply([&](auto* __restrict... ptrs) -> decltype(auto) {
-        return fn(ptrs...);
+    EA_FORCE_INLINE static decltype(auto) with_ptrs(Span s, Fn&& fn) {
+      return eastl::apply([&](auto* __restrict... ptrs) LAMBDA_FORCE_INLINE -> decltype(auto) {
+        return std::forward<Fn>(fn)(ptrs...);
       }, s);
     }
 
@@ -103,7 +113,7 @@ export namespace ecs {
      * - N fields: `std::tuple<Fields&...>` via `std::tie`
      */
     template <typename... Ptrs>
-    static EA_FORCE_INLINE Ref make_ref(usize i, Ptrs* __restrict... ptrs) {
+    EA_FORCE_INLINE static Ref make_ref(uint32_t i, Ptrs* __restrict... ptrs) noexcept {
       if constexpr (FieldCount<T>::value == 0) {
         static T dummy{};
         return dummy;
