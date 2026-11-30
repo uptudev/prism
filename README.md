@@ -1,4 +1,12 @@
-# dge
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo_light.png">
+    <img alt="Prism ECS" src="docs/assets/logo_light.png" width="480">
+  </picture>
+</p>
+
+# prism
 
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 [![Standard](https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus)](https://cppreference.com)
@@ -40,7 +48,7 @@ cmake -B build -G "Visual Studio 17 2022"
 cmake --build build --config Release
 
 # Run the ECS stress test
-.\build\Release\dge.exe
+.\build\Release\prism.exe
 ```
 
 ## Project Layout

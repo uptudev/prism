@@ -1,6 +1,6 @@
 module;
 #include "EABase/eabase.h"
-#include <tuple>
+#include <EASTL/tuple.h>
 
 #define DO(...) EA_FORCE_INLINE static void update(__VA_ARGS__)
 #define WITH(...) using Components = gen::List<__VA_ARGS__>;

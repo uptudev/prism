@@ -49,7 +49,10 @@ void operator delete(void* p, usize size) noexcept {
 }
 
 void operator delete[](void* p, usize size) noexcept {
-  snmalloc::check_size(p, size);
+  // Guard `check_size` in case `p` was shifted by `alignment_offset`
+  if (p && snmalloc::external_pointer<snmalloc::Start>(p) == p) {
+    snmalloc::check_size(p, size);
+  }
   snmalloc::dealloc(p);
 }
 

@@ -9,58 +9,58 @@ export module clock;
 import aliases;
 
 export namespace core {
-  /** Emits a short hardware spin-wait hint (`_mm_pause` / `pause`, or `yield` fallback). */
   inline void cpu_pause();
 
-  /**
-   * RAII guard for raising the Windows multimedia timer resolution (`timeBeginPeriod`).
-   * No-op on non-Windows platforms.
-   */
-  class FrameTimer {
-  public:
-    ~FrameTimer();
-
-    FrameTimer(const FrameTimer&) = delete;
-    FrameTimer& operator=(const FrameTimer&) = delete;
-
-    static FrameTimer init(uint32_t period_ms = 1) { return FrameTimer(period_ms); }
-
-  private:
-    explicit FrameTimer(uint32_t period_ms = 1);
-    uint32_t period_ms_;
+  struct FrameStats {
+    float work_ms = 0.0f;
+    float total_ms = 0.0f;
+    float fps = 0.0f;
   };
 
   /**
-   * Hybrid sleep + spin-wait frame pacer with clamped delta-time.
+   * RAII interface for raising the Windows multimedia timer resolution (`timeBeginPeriod`).
+   * No-op on non-Windows platforms.
    */
-  class FramePacer {
+  struct FrameTimer {
+  public:
+    FrameTimer() = default;
+    FrameTimer(const FrameTimer&) = delete;
+    FrameTimer& operator=(const FrameTimer&) = delete;
+    virtual ~FrameTimer() = default;
+
+    /** Returns the process-wide singleton timer guard instance. */
+    static FrameTimer& init(uint32_t period_ms = 1);
+  };
+
+  /**
+   * Hybrid sleep + spin-wait frame pacer interface with clamped delta-time.
+   */
+  struct FramePacer {
   public:
     using Clock = std::chrono::steady_clock;
+
+    FramePacer() = default;
+    FramePacer(const FramePacer&) = delete;
+    FramePacer& operator=(const FramePacer&) = delete;
+    virtual ~FramePacer() = default;
+
+    /** Returns the process-wide singleton frame pacer instance. */
+    static FramePacer& init(uint32_t target_fps = 128, float max_dt = 0.12f);
 
     /**
      * Marks the start of a frame and returns delta-time in seconds, clamped to `max_dt`.
      * Returns the nominal target frame duration on the very first frame.
      */
-    float begin_frame();
+    virtual float begin_frame() = 0;
 
     /**
      * Waits until the next target frame boundary.
      * Sleeps for the bulk of the remaining window, then spin-waits the final ~200us
      * to absorb OS scheduler wake jitter.
      */
-    void end_frame();
+    virtual void end_frame() = 0;
 
-    static FramePacer init(uint32_t target_fps = 300, float max_dt = 0.05f) {
-      return FramePacer(target_fps, max_dt);
-    }
-
-  private:
-    explicit FramePacer(uint32_t target_fps = 300, float max_dt = 0.05f);
-
-    Clock::duration target_frame_time_;
-    float max_dt_;
-    Clock::time_point last_frame_time_;
-    Clock::time_point next_frame_time_;
-    bool first_frame_ = true;
+    virtual FrameStats stats() const = 0;
   };
+
 } // export namespace core

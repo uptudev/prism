@@ -1,6 +1,5 @@
 module;
 #include "EABase/config/eacompilertraits.h"
-#include <tuple>
 #include <EASTL/tuple.h>
 #include <type_traits>
 
@@ -22,6 +21,7 @@ export namespace gen {
    */
   template <typename T, typename List>
   struct Contains;
+
   template <typename T, typename... Ts>
   struct Contains<T, List<Ts...>>
     : std::disjunction<std::is_same<T, Ts>...> {};
@@ -37,6 +37,7 @@ export namespace gen {
    */
   template <typename List, typename T>
   struct AppendUnique;
+
   template <typename... Ts, typename T>
   struct AppendUnique<List<Ts...>, T> {
     using type = std::conditional_t<
@@ -66,7 +67,7 @@ export namespace gen {
   struct TupleRemoveRef;
 
   template <typename... Ts>
-  struct TupleRemoveRef<std::tuple<Ts...>> {
+  struct TupleRemoveRef<eastl::tuple<Ts...>> {
     using type = eastl::tuple<std::remove_reference_t<Ts>...>;
   };
 
@@ -79,36 +80,36 @@ export namespace gen {
 
   template <typename T>
   struct AggregateTraits<T, 0> {
-    EA_FORCE_INLINE static constexpr auto to_tuple(T&) noexcept { return std::tuple<>{}; }
+    EA_FORCE_INLINE static constexpr auto to_tuple(T&) noexcept { return eastl::tuple<>{}; }
     using ValueTuple = eastl::tuple<>;
-    using Ref = T&;
+    using Ref = T;
   };
 
   template <typename T>
   struct AggregateTraits<T, 1> {
-    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { return std::tie(v); }
+    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { return eastl::tie(v); }
     using ValueTuple = eastl::tuple<T>;
     using Ref = T&; // single-field components pass directly as `Damage&`, `Health&`, etc.
   };
 
   template <typename T>
   struct AggregateTraits<T, 2> {
-    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { auto& [a, b] = v; return std::tie(a, b); }
-    using Ref = decltype(to_tuple(std::declval<T&>())); // std::tuple<F0&, F1&>
+    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { auto& [a, b] = v; return eastl::tie(a, b); }
+    using Ref = decltype(to_tuple(std::declval<T&>())); // eastl::tuple<F0&, F1&>
     using ValueTuple = typename TupleRemoveRef<Ref>::type;
   };
 
   template <typename T>
   struct AggregateTraits<T, 3> {
-    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { auto& [a, b, c] = v; return std::tie(a, b, c); }
-    using Ref = decltype(to_tuple(std::declval<T&>())); // std::tuple<F0&, F1&, F2&>
+    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { auto& [a, b, c] = v; return eastl::tie(a, b, c); }
+    using Ref = decltype(to_tuple(std::declval<T&>())); // eastl::tuple<F0&, F1&, F2&>
     using ValueTuple = typename TupleRemoveRef<Ref>::type;
   };
 
   template <typename T>
   struct AggregateTraits<T, 4> {
-    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { auto& [a, b, c, d] = v; return std::tie(a, b, c, d); }
-    using Ref = decltype(to_tuple(std::declval<T&>())); // std::tuple<F0&, F1&, F2&, F3&>
+    EA_FORCE_INLINE static constexpr auto to_tuple(T& v) noexcept { auto& [a, b, c, d] = v; return eastl::tie(a, b, c, d); }
+    using Ref = decltype(to_tuple(std::declval<T&>())); // eastl::tuple<F0&, F1&, F2&, F3&>
     using ValueTuple = typename TupleRemoveRef<Ref>::type;
   };
 

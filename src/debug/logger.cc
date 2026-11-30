@@ -1,6 +1,8 @@
 module;
 #include <cstring>
+#include <format>
 #include <iostream>
+#include <iterator>
 #include <string_view>
 
 #ifdef _WIN32
@@ -24,6 +26,25 @@ namespace debug {
   class LoggerImpl final : public Logger {
     eastl::array<char, 1024> buffer;
     usize index = 0;
+
+    /** Output iterator writing single characters directly into `LoggerImpl::buffer`. */
+    struct BufferOutIter {
+      using difference_type = std::ptrdiff_t;
+
+      LoggerImpl* self;
+
+      BufferOutIter& operator=(char c) {
+        if (self->index == self->buffer.size()) {
+          self->flush();
+        }
+        self->buffer[self->index++] = c;
+        return *this;
+      }
+
+      BufferOutIter& operator*() { return *this; }
+      BufferOutIter& operator++() { return *this; }
+      BufferOutIter operator++(int) { return *this; }
+    };
 
   public:
     LoggerImpl() {
@@ -76,6 +97,10 @@ namespace debug {
         index += to_copy;
         str.remove_prefix(to_copy);
       }
+    }
+
+    void vformat_impl(std::string_view fmt, std::format_args args) override {
+      std::vformat_to(BufferOutIter{this}, fmt, args);
     }
   };
 

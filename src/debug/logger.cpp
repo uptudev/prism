@@ -1,31 +1,18 @@
 module;
-#include <charconv>
-#include <concepts>
 #include <cstdint>
+#include <format>
+#include <iterator>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
-#include <EASTL/array.h>
-
 /**
- * Buffered, allocation-free ANSI console logger built on `std::to_chars`.
+ * Buffered, allocation-free ANSI console logger built on `std::format`.
  */
 export module logger;
 import aliases;
 
 export namespace debug {
-
-  template <typename T>
-  using CleanType = std::remove_cvref_t<T>;
-
-  /** Numeric types formatted via `std::to_chars` (excludes `bool` and `char`). */
-  template <typename T>
-  concept Arithmetic = std::is_arithmetic_v<CleanType<T>>
-    && !std::same_as<CleanType<T>, bool>
-    && !std::same_as<CleanType<T>, char>;
-
-  template <typename T>
-  concept Loggable = std::convertible_to<T, std::string_view> || Arithmetic<T>;
 
   enum class LogLevel : uint8_t {
     Info,
@@ -39,8 +26,8 @@ export namespace debug {
   /**
    * Buffered stderr logger interface.
    *
-   * Formats strings and numbers into a fixed internal scratch buffer without
-   * heap allocations, flushing to `stderr` when full or on explicit `flush()`.
+   * Formats strings and arguments directly into a fixed internal scratch buffer
+   * without heap allocations, flushing to `stderr` when full or on explicit `flush()`.
    */
   struct Logger {
   public:
@@ -57,51 +44,48 @@ export namespace debug {
       push_str_impl(std::string_view(std::forward<T>(str)));
     }
 
-    /** Formats an arithmetic value into a 64-byte stack buffer (fixed precision for floats). */
-    template <Arithmetic T>
-    void push(T val, int precision = 5) {
-      eastl::array<char, 64> buf;
-      auto res = [&]() {
-        if constexpr (std::floating_point<CleanType<T>>) {
-          return std::to_chars(buf.data(), buf.data() + buf.size(), val, std::chars_format::fixed, precision);
-        } else {
-          return std::to_chars(buf.data(), buf.data() + buf.size(), val);
-        }
-      }();
-
-      if (res.ec == std::errc()) {
-        push_str_impl({buf.data(), static_cast<usize>(res.ptr - buf.data())});
-      }
+    /** Formats arguments into the buffer without a level prefix or trailing newline. */
+    template <typename... Args>
+    void log(std::format_string<Args...> fmt, Args&&... args) {
+      vformat_impl(fmt.get(), std::make_format_args(args...));
     }
 
-    template <Loggable T>
-    void push_arg(T&& arg) {
-      if constexpr (std::convertible_to<T, std::string_view>) {
-        push_str(std::forward<T>(arg));
-      } else {
-        push(arg);
-      }
-    }
-
-    /** Appends arguments to the buffer without a level prefix or trailing newline. */
-    template <Loggable... Args>
-    void log(Args&&... args) {
-      (push_arg(std::forward<Args>(args)), ...);
-    }
-
-    /** Appends arguments followed by a newline without a level prefix. */
-    template <Loggable... Args>
-    void logln(Args&&... args) {
-      (push_arg(std::forward<Args>(args)), ...);
+    /** Formats arguments followed by a newline without a level prefix. */
+    template <typename... Args>
+    void logln(std::format_string<Args...> fmt, Args&&... args) {
+      vformat_impl(fmt.get(), std::make_format_args(args...));
       new_line();
     }
 
-    template <Loggable... Args> Logger& info(Args&&... args)     { return print_leveled(LogLevel::Info, std::forward<Args>(args)...); }
-    template <Loggable... Args> Logger& warn(Args&&... args)     { return print_leveled(LogLevel::Warn, std::forward<Args>(args)...); }
-    template <Loggable... Args> Logger& error(Args&&... args)    { return print_leveled(LogLevel::Error, std::forward<Args>(args)...); }
-    template <Loggable... Args> Logger& success(Args&&... args)  { return print_leveled(LogLevel::Success, std::forward<Args>(args)...); }
-    template <Loggable... Args> Logger& critical(Args&&... args) { return print_leveled(LogLevel::Critical, std::forward<Args>(args)...); }
-    template <Loggable... Args> Logger& debug(Args&&... args)    { return print_leveled(LogLevel::Debug, std::forward<Args>(args)...); }
+    template <typename... Args>
+    Logger& info(std::format_string<Args...> fmt, Args&&... args) {
+      return print_leveled(LogLevel::Info, fmt.get(), std::make_format_args(args...));
+    }
+
+    template <typename... Args>
+    Logger& warn(std::format_string<Args ...> fmt, Args&&... args) {
+      return print_leveled(LogLevel::Warn, fmt.get(), std::make_format_args(args...));
+    }
+
+    template <typename... Args>
+    Logger& error(std::format_string<Args...> fmt, Args&&... args) {
+      return print_leveled(LogLevel::Error, fmt.get(), std::make_format_args(args...));
+    }
+
+    template <typename... Args>
+    Logger& success(std::format_string<Args...> fmt, Args&&... args) {
+      return print_leveled(LogLevel::Success, fmt.get(), std::make_format_args(args...));
+    }
+
+    template <typename... Args>
+    Logger& critical(std::format_string<Args...> fmt, Args&&... args) {
+      return print_leveled(LogLevel::Critical, fmt.get(), std::make_format_args(args...));
+    }
+
+    template <typename... Args>
+    Logger& debug(std::format_string<Args...> fmt, Args&&... args) {
+      return print_leveled(LogLevel::Debug, fmt.get(), std::make_format_args(args...));
+    }
 
     virtual void new_line() = 0;
     virtual void flush() = 0;
@@ -110,12 +94,12 @@ export namespace debug {
     virtual void begin_entry(LogLevel lvl) = 0;
     virtual void end_entry() = 0;
     virtual void push_str_impl(std::string_view str) = 0;
+    virtual void vformat_impl(std::string_view fmt, std::format_args args) = 0;
 
   private:
-    template <Loggable... Args>
-    Logger& print_leveled(LogLevel lvl, Args&&... args) {
+    Logger& print_leveled(LogLevel lvl, std::string_view fmt, std::format_args args) {
       begin_entry(lvl);
-      (push_arg(std::forward<Args>(args)), ...);
+      vformat_impl(fmt, args);
       end_entry();
       return *this;
     }

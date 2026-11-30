@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 project(
-    dge
+    prism
     VERSION 0.1.0
     DESCRIPTION "dumb game engine"
     LANGUAGES CXX)

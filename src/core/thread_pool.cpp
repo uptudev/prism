@@ -1,6 +1,5 @@
 module;
 #include <cstddef>
-#include <memory>
 #include <utility>
 
 /**
@@ -48,40 +47,41 @@ export namespace core {
   void notify_workers();
 
   /**
-   * Fixed-size work-stealing thread pool.
+   * Fixed-size work-stealing thread pool interface.
    *
    * External threads submit work via `run()`; workers fork sub-tasks into
    * `tls_local_queue` and steal from peers when idle.
    */
-  class ThreadPool {
+  struct ThreadPool {
   public:
-    struct Impl;
-    ThreadPool() noexcept;
-    ~ThreadPool();
-    ThreadPool(ThreadPool&&) noexcept;
-    ThreadPool& operator=(ThreadPool&&) noexcept;
+    ThreadPool() = default;
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
+    virtual ~ThreadPool() = default;
 
     /**
-     * Spawns `hardware_concurrency() - 1` workers (clamped to `[1, kMaxThreads]`),
-     * leaving one core for the main thread.
+     * Returns the process-wide singleton thread pool instance, spawning
+     * `hardware_concurrency() - 1` workers (clamped to `[1, kMaxThreads]`).
      */
-    static ThreadPool init();
-    usize thread_count() const;
+    static ThreadPool& init();
+
+    virtual usize thread_count() const = 0;
 
     /**
      * Queues a callable onto the external submission queue.
      */
     template <typename Fn>
-    void run(Fn &&fn) {
-      if (!impl_) return;
-      struct TaskPayload { Fn fn; };
-      auto* payload = static_cast<TaskPayload*>(::operator new(sizeof(TaskPayload)));
+    void run(Fn&& fn) {
+      using DecayedFn = std::decay_t<Fn>;
+      struct TaskPayload {
+        DecayedFn fn;
+      };
+      auto* payload =
+          static_cast<TaskPayload*>(::operator new(sizeof(TaskPayload)));
       new (payload) TaskPayload{std::forward<Fn>(fn)};
 
-      auto task_bridge = [](void *raw) {
-        auto *ptr = static_cast<TaskPayload*>(raw);
+      auto task_bridge = [](void* raw) {
+        auto* ptr = static_cast<TaskPayload*>(raw);
         ptr->fn();
         ptr->~TaskPayload();
         ::operator delete(ptr);
@@ -89,9 +89,8 @@ export namespace core {
       enqueue_job(Job(task_bridge, payload));
     }
 
-  private:
-    std::unique_ptr<Impl> impl_ = nullptr;
-    void enqueue_job(Job job);
-    static void worker_loop(usize thread_id, Impl* impl);
+  protected:
+    virtual void enqueue_job(Job job) = 0;
   };
-} // namespace core
+
+} // export namespace core
