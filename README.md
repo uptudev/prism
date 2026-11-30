@@ -2,21 +2,23 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/uptudev/public_assets/refs/heads/main/prism/logo.png">
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/uptudev/public_assets/refs/heads/main/prism/logo_light.png">
-    <img alt="Prism ECS" src="docs/assets/logo_light.png" width="480">
+    <img alt="Prism logo" src="docs/assets/logo_light.png" width="600">
   </picture>
 </p>
 
-# Prism
+<div align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue" alt="License" /></a>
+  <a href="https://cppreference.com/cpp/20"><img src="https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus" alt="Standard" /></a>
+  <a href="#roadmap--todos"><img src="https://img.shields.io/badge/status-experimental-orange" alt="Status" /></a>
+</div>
 
-[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
-[![Standard](https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus)](https://cppreference.com)
-[![Status](https://img.shields.io/badge/status-experimental-orange)](#roadmap--todos)
+___
 
 **Prism** is a C++20 archetype-based Entity Component System that uses compile-time aggregate reflection to decompose plain C++ structs into Structure-of-Arrays (SoA) memory columns—re-synthesizing them into zero-copy register views during parallel system execution.
 
 > **Status:** Early engine/ECS foundation — no renderer, windowing, or asset pipeline wired up yet.
 
-![Prism ECS Compile-Time Aggregate Dispersion](https://raw.githubusercontent.com/uptudev/public_assets/refs/heads/main/prism/prism_reflection.png)
+![Prism ECS Compile-Time Aggregate Dispersion](https://raw.githubusercontent.com/uptudev/public_assets/refs/heads/main/prism/prism_reflection.svg)
 
 ## How It Works
 
