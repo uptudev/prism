@@ -6,37 +6,37 @@
   </picture>
 </p>
 
-# prism
+# Prism
 
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 [![Standard](https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus)](https://cppreference.com)
 [![Status](https://img.shields.io/badge/status-experimental-orange)](#roadmap--todos)
 
-A data-oriented C++20 game engine prototype built from scratch around C++20 named modules, a Chase-Lev work-stealing thread pool, and an AVX2-vectorized Structure-of-Arrays (SoA) Entity Component System.
+**Prism** is a C++20 archetype-based Entity Component System that uses compile-time aggregate reflection to decompose plain C++ structs into Structure-of-Arrays (SoA) memory columns—re-synthesizing them into zero-copy register views during parallel system execution.
 
 > **Status:** Early engine/ECS foundation — no renderer, windowing, or asset pipeline wired up yet.
 
-## Highlights
+![Prism ECS Compile-Time Aggregate Dispersion](https://raw.githubusercontent.com/uptudev/public_assets/refs/heads/main/prism/prism_reflection.png)
 
-- **C++20 Named Modules (`export module`):** Clean interface/implementation separation (`.cpp` module interfaces + `.cc` implementation units) with zero header-soup leakage.
-- **SoA Archetype ECS (`ecs`):**
-  - Compile-time aggregate reflection decomposes components into contiguous, `__restrict`-qualified field columns (`ComponentStorage<T>`).
-  - Queries (`World::view<Cs...>`) chunk matching archetypes and auto-vectorize hot loops with AVX2 SIMD.
-  - Compile-time static pipeline unrolling (`Pipeline::run_par` / `Pipeline::run_sync`) with optional `World&` and `Entity` parameter injection.
-  - Lock-free per-worker deferred spawn/destroy arenas (`world.defer_spawn<T>()` / `world.defer_destroy()`) replayed on the main thread via `world.flush()`.
-- **Work-Stealing Thread Pool (`core`):**
-  - Per-worker cache-line-padded Chase-Lev deques (LIFO local pop for cache locality, FIFO work-stealing across peers) + external submission queue (`pool.run()`).
-  - Hybrid sleep + busy-spin `FramePacer` (`timeBeginPeriod` + `sleep_for` + `_mm_pause` tail) targeting 300 FPS with clamped `dt`.
-- **Allocation & Logging (`debug`, `snmalloc`, `EASTL`):**
-  - Global `operator new` / `operator delete` overrides routing EASTL and standard allocations through `snmalloc`.
-  - Allocation-free ANSI console logger (`std::to_chars` + 1 KiB ring/chunk buffer).
+## How It Works
 
-## Current Benchmark (`Release`, AVX2 + LTO)
+Just as an optical prism splits white light into separate wavelengths, Prism splits composite Array-of-Structures (AoS) components into contiguous, SIMD-friendly field lanes at compile time—without macros, IDL files, or manual registration.
 
-Tested on **1,000,001 active entities** (1 `Player`, 500,000 `Enemy`, 500,000 `Bullet`) across 11 worker threads at 300 FPS (`3.33 ms` frame budget):
+### 1. Compile-Time Aggregate Reflection (`generics`, `archetypes`)
+When you define a plain aggregate struct such as `struct Position { float x, y, z; };`:
+* **Arity Probing (`FieldCount<T>`)**: Uses C++20 SFINAE brace-initialization (`T{AnyField{}...}`) to deduce the exact number of fields at compile time, while guarding against nested aggregate brace-elision via `!std::is_aggregate_v`.
+* **Structured-Binding Dispersion (`AggregateTraits<T, N>`)**: Unpacks fields via `auto& [a, b, c] = v` into `eastl::tie` reference tuples and deduces their underlying column types (`TupleToVectors`), generating parallel `eastl::vector` lanes (`x[0..N]`, `y[0..N]`, `z[0..N]`).
+* **Zero-Byte Tag Components**: Empty tag structs (e.g., `struct DebugMarker {};` where `FieldCount<T> == 0`) specialize to `ComponentStorage<T, true>` and inherit privately inside `ArchetypeStorage` via Empty Base Optimization (EBO), occupying **0 bytes** in archetype tables.
 
-- **Parallel physics + recycling pass (`Pipeline::run_par`):** AVX2 block-vectorized movement integration + ~5,000 deferred bullet destroys and respawns per frame.
-- **Main-thread command replay (`world.flush()`):** **~0.115 ms/frame** average across 500 frames (`2.5M` total entity destroy + spawn cycles).
+### 2. Zero-Copy Register Synthesis (`view`, `system`)
+During `Pipeline::run_par`, matching archetypes are partitioned into 16-entity-aligned `ChunkJob`s across the worker `ThreadPool`:
+* **Restricted SIMD Lanes**: `ComponentStorage::with_ptrs` extracts raw `.data()` pointers tagged with `__restrict` and feeds them into `LOOP_IVDEP` inner loops for auto-vectorization.
+* **On-the-Fly Views (`ecs::Ref<T>`)**: `make_ref(i, ptrs...)` binds `eastl::tie(ptrs[i]...)` directly in registers (or `Field&` for single-field components), allowing systems to unpack fields naturally (`auto& [x, y, z] = pos;`) with zero AoS marshalling or heap overhead.
+* **Concept-Driven System Signatures**: `invoke_system` probes `SystemType::update` via C++20 `requires` clauses, automatically injecting optional `ecs::Commands` and `ecs::Entity` parameters only when requested by the system.
+
+### 3. Lock-Free Commands & Compile-Time Back-References (`commands`, `refs`, `world`)
+* **Per-Worker Command Buckets**: Worker threads record deferred `spawn`, `destroy`, and `bind_ref` operations into 64-byte cache-line-aligned thread-local buckets without locks, replaying them deterministically during `world.flush()`.
+* **Member-Pointer Reflection (`EntityRef`)**: Calling `cmd.bind_ref<&Homing::target>(owner, target)` resolves the field's SoA column index at compile time by comparing `&(dummy.*MemberPtr)` against `AggregateTraits::to_tuple(dummy)`, baking a type-erased clearer into `BackRefTable` to eagerly invalidate references on target destruction.
 
 ## Building
 
