@@ -1,5 +1,10 @@
-![Prism ECS](docs/assets/logo.png#gh-dark-mode-only)
-![Prism ECS](docs/assets/logo_light.png#gh-light-mode-only)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/5c8c00f9-7fa3-49a1-a6c4-ce31ede457c5">
+    <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/9ceb2712-721d-4faa-b6eb-ce34f66a411e">
+    <img alt="Prism ECS" src="docs/assets/logo_light.png" width="480">
+  </picture>
+</p>
 
 # prism
 
