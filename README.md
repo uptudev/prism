@@ -1,10 +1,5 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo_light.png">
-    <img alt="Prism ECS" src="docs/assets/logo_light.png" width="480">
-  </picture>
-</p>
+![Prism ECS](docs/assets/logo.png#gh-dark-mode-only)
+![Prism ECS](docs/assets/logo_light.png#gh-light-mode-only)
 
 # prism
 
