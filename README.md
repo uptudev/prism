@@ -48,8 +48,8 @@ thread pool.
 
 In Prism, entities, components, and systems are defined without macros, base classes, 
 or runtime registration; users of the Rust library [Bevy](https://bevy.org/) may 
-find this similar, but with a few distinct changes (both for optimization and because 
-C++ is not Rust):
+find some syntax similar, but with a few distinct changes (both for optimization 
+and because C++ is not Rust):
 
 * **Components** are plain aggregate structs (up to 4 fields for now) or empty 
 tag structs. Prism reflects their fields at compile time and splits them into separate 
