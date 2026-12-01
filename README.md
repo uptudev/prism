@@ -7,9 +7,10 @@
 </p>
 
 <div align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue" alt="License" /></a>
-  <a href="https://cppreference.com/cpp/20"><img src="https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus" alt="Standard" /></a>
-  <a href="#roadmap--todos"><img src="https://img.shields.io/badge/status-experimental-orange" alt="Status" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/uptudev/prism?style=for-the-badge" alt="License" /></a>
+  <a href="https://cppreference.com/cpp/20"><img src="https://img.shields.io/badge/C%2B%2B-20-blue?style=for-the-badge&logo=cplusplus" alt="Standard" /></a>
+  <a href="#roadmap--todos"><img src="https://img.shields.io/badge/status-ECS_mostly_done-purple?style=for-the-badge" alt="Status" /></a>
+  <a href="#roadmap"><img src="https://img.shields.io/github/repo-size/uptudev/prism?style=for-the-badge&color=f92672" alt="Repository size" /></a>
 </div>
 
 ___
