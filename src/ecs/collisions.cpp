@@ -241,7 +241,7 @@ export namespace ecs {
           ++arch_idx;
         };
         (inspect(archs), ...);
-      }, world.archetypes_);
+      }, world.archetypes());
 
       if (total_n < 2) return;
 
@@ -257,7 +257,7 @@ export namespace ecs {
       sorted_.resize(total_n);
       std::memset(counts_.data(), 0, (target_buckets + 1) * sizeof(uint32_t));
 
-      const usize num_slices = std::min<usize>(world.worker_count_, std::max<usize>(1, total_n / 4096));
+      const usize num_slices = std::min<usize>(world.worker_count(), std::max<usize>(1, total_n / 4096));
       const usize slice_len = align_up((total_n + num_slices - 1) / num_slices, 16);
 
       struct SliceJob {

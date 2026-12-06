@@ -38,7 +38,7 @@ int main() {
     DamageAccum{0}
   );
 
-  for (usize i = 0; i < 250000; ++i) {
+  for (usize i = 0; i < 62500; ++i) {
     auto _enemy = game.world().spawn<Enemy>(
       Position{pos_xy(rng), pos_xy(rng), pos_z(rng)},
       Velocity{vel_dist(rng), vel_dist(rng), vel_dist(rng)},

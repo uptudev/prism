@@ -6,6 +6,7 @@ module;
 #include <cstring>
 #include <type_traits>
 #include <utility>
+#include "../core/macros.hpp"
 
 /**
  * Per-worker deferred spawn/destroy/bind_ref command buffers and type-erased World dispatch table.
@@ -107,8 +108,8 @@ export namespace ecs {
 
   template <typename First, typename... Rest>
   struct TrivialPack<First, Rest...> {
-    [[no_unique_address]] First head;
-    [[no_unique_address]] TrivialPack<Rest...> tail;
+    NO_UNIQUE_ADDRESS First head;
+    NO_UNIQUE_ADDRESS TrivialPack<Rest...> tail;
 
     template <typename ArchType, typename... Unpacked>
     void replay_to_arch(ArchType& arch, Entity id, Unpacked&&... unpacked) const {

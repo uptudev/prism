@@ -44,7 +44,6 @@ class World {
 public:
   template <typename WorldType, typename... QueryCs>
   friend class View;
-  friend class SpatialGrid;
 
   World() noexcept;
   [[nodiscard]] static World create() noexcept { return World(); }
@@ -103,6 +102,14 @@ public:
   template <typename Archetype>
   [[nodiscard]] Archetype& get_archetype() noexcept { return eastl::get<Archetype>(archetypes_); }
 
+  /** Returns the tuple of all archetype storages. */
+  [[nodiscard]] ArchetypeTuple& archetypes() noexcept { return archetypes_; }
+  [[nodiscard]] const ArchetypeTuple& archetypes() const noexcept { return archetypes_; }
+
+  /** Returns the number of active worker threads/buckets. */
+  [[nodiscard]] usize worker_count() const noexcept { return worker_count_; }
+
+
   /** Gets a collision bucket by the current worker index */
   [[nodiscard]] CollisionBucket& collision_bucket() noexcept {
     return buckets_[core::tls_worker_index].collisions;
@@ -135,7 +142,7 @@ private:
   static consteval usize index_of() noexcept {
     usize found = sizeof...(Archetypes);
     usize idx = 0;
-    ((std::is_same_v<typename Archetypes::Components, TargetSig> ? (found = idx, true) : (++idx, false)) || ...);
+    (void)((std::is_same_v<typename Archetypes::Components, TargetSig> ? (found = idx, true) : (++idx, false)) || ...);
     return found;
   }
 
@@ -231,7 +238,7 @@ void* World<Archetypes...>::find_component_storage(
         auto& arch = *static_cast<Arch*>(table.archetypes[I]);
 
         auto match_comp = [&]<typename... Cs>(gen::List<Cs...>) {
-          ((type_id<Cs>() == comp_type_id
+          (void)((type_id<Cs>() == comp_type_id
             ? (found = static_cast<void*>(&arch.template get_row<Cs>()), true)
             : false) || ...);
         };
