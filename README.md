@@ -275,7 +275,7 @@ a fixed-dt simulation step (e.g., `120 Hz`) and variable-dt render interpolation
 (`alpha`), paired with per-worker `xoshiro256**` RNG streams.
 
 ### Spatial, Audio & Platform
-- [ ] **Broadphase spatial partitioning:** Flat, cache-friendly spatial hash grid 
+- [x] **Broadphase spatial partitioning:** Flat, cache-friendly spatial hash grid 
 or 2D/3D BVH rebuilt in parallel each physics step to avoid O(N²) collision checks.
 - [ ] **Transform hierarchy (`Parent` / `Children` + `LocalToWorld`):** Depth-sorted 
 or dirty-flagged transform propagation pass for attached hitboxes, weapons, and 
