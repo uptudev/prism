@@ -1,6 +1,4 @@
 module;
-#include <cstdint>
-
 /**
  * Aggregate component definitions and entity archetype templates.
  */
@@ -28,19 +26,22 @@ export namespace ecs {
       unsigned int hp;
     };
 
-    /** Zero-field tag component marking entities tracked by debug logging. */
-    struct DebugMarker {};
+    /** Comptime baked bounding sphere */
+    struct BoundingSphere { float radius; };
 
+    /** Accumulation placeholder for assymetric collision rules */
+    struct NoAccum {};
+    struct DamageAccum { unsigned int hp; };
   }
 
   using namespace components;
 
   /** Controllable player entity archetype. */
-  struct Player { using Components = List<Position, Velocity, Health, DebugMarker>; };
+  struct Player { using Components = List<Position, Velocity, Health, BoundingSphere, DamageAccum>; };
 
   /** Hostile NPC entity archetype. */
-  struct Enemy { using Components = List<Position, Velocity, Health>; };
+  struct Enemy { using Components = List<Position, Velocity, Health, BoundingSphere, DamageAccum>; };
 
   /** Projectile entity archetype. */
-  struct Bullet { using Components = List<Position, Velocity, Damage>; };
+  struct Bullet { using Components = List<Position, Velocity, Damage, BoundingSphere, NoAccum>; };
 } // namespace ecs

@@ -1,6 +1,7 @@
 export module ecs;
 
 export import archetypes;
+export import collisions;
 export import commands;
 export import components;
 export import entities;

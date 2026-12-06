@@ -1,6 +1,11 @@
-module;
+ module;
 #include <chrono>
 #include <cstdint>
+#include <thread>
+
+#if defined(_MSC_VER)
+  #include <intrin.h>
+#endif
 
 /**
  * OS timer resolution control and hybrid sleep/spin frame pacing.
@@ -9,7 +14,16 @@ export module clock;
 import aliases;
 
 export namespace core {
-  inline void cpu_pause();
+  /** Emits a short hardware spin-wait hint (`_mm_pause` / `pause`, or `yield` fallback). */
+  inline void cpu_pause() {
+#if defined(_MSC_VER)
+      _mm_pause();
+#elif defined(__x86_64__) || defined(_M_X64)
+      __asm__ __volatile__("pause" ::: "memory");
+#else
+      std::this_thread::yield();
+#endif
+  }
 
   struct FrameStats {
     float work_ms = 0.0f;

@@ -1,6 +1,5 @@
-#include <atomic>
-#include <chrono>
 #include <EASTL/tuple.h>
+#include <random>
 
 import core;
 import debug;
@@ -12,22 +11,47 @@ using namespace gen;
 
 using GameWorld = WorldFromList<ArchetypeBuilder<Player, Enemy, Bullet>::type>::type;
 
-static_assert(
-  sizeof(Archetype<Position, Velocity, Health, DebugMarker>) ==
-  sizeof(Archetype<Position, Velocity, Health>),
-  "0-field tag components must occupy zero bytes in Archetype"
-);
-
 int main() {
+  static SpatialGrid grid{2.0f};
   auto game = core::Game<GameWorld>::create()
-    .with_par(Pipeline::run_par<systems::PhysicsSystems>);
+    .with_par([](GameWorld& w, float dt) {
+      CollisionPipeline::resolve_par<systems::CollisionRules>(w, dt);
+      Pipeline::run_par<systems::PhysicsSystems>(w, dt);
+      grid.rebuild_and_query<systems::CollisionRules>(w);
+    })
+    .with_sync([](GameWorld& w, float) {
+      CollisionPipeline::accumulate<systems::CollisionRules>(w);
+    });
   auto& logger = debug::Logger::init();
 
-  // seed 1 player + 1M enemies/bullets; stagger bullet x-positions so ~5k recycle per frame
-  auto _player = game.world().spawn<Player>(Position{0.0f, 0.0f}, Velocity{2.0f, -1.0f}, Health{255}, DebugMarker{});
-  for (usize i = 0; i < 500000; ++i) {
-    auto _enemy = game.world().spawn<Enemy>(Position{static_cast<float>(i), 0.0f}, Velocity{1.0f, 1.0f}, Health{10});
-    auto _bullet = game.world().spawn<Bullet>(Position{static_cast<float>(i % 500) * 0.00333f, 0.0f}, Velocity{1.0f, 1.0f}, Damage{1});
+  std::mt19937 rng{42u};
+  std::uniform_real_distribution<float> pos_xy{0.0f, 200.0f};
+  std::uniform_real_distribution<float> pos_z{0.0f, 100.0f};
+  std::uniform_real_distribution<float> vel_dist{-15.0f, 15.0f};
+
+  // seed 1 player + 1M randomly dispersed enemies/bullets with random velocities
+  auto _player = game.world().spawn<Player>(
+    Position{100.0f, 100.0f, 50.0f},
+    Velocity{2.0f, -1.0f, 0.0f},
+    Health{255},
+    BoundingSphere{0.5f},
+    DamageAccum{0}
+  );
+
+  for (usize i = 0; i < 250000; ++i) {
+    auto _enemy = game.world().spawn<Enemy>(
+      Position{pos_xy(rng), pos_xy(rng), pos_z(rng)},
+      Velocity{vel_dist(rng), vel_dist(rng), vel_dist(rng)},
+      Health{10},
+      BoundingSphere{0.5f},
+      DamageAccum{0}
+    );
+    auto _bullet = game.world().spawn<Bullet>(
+      Position{pos_xy(rng), pos_xy(rng), pos_z(rng)},
+      Velocity{vel_dist(rng), vel_dist(rng), vel_dist(rng)}, Damage{1},
+      BoundingSphere{0.1f},
+      NoAccum {}
+    );
   }
 
   usize initial_count = game.world().entity_registry().registered();
@@ -50,8 +74,8 @@ int main() {
     if (s.work_ms > max_work_ms) max_work_ms = s.work_ms;
   }
 
-  logger.debug("Destroyed {} entities across 500 frames", game.world().deleted_)
-    .debug("Spawned {} entities across 500 frames", game.world().spawned_)
+  logger.debug("Destroyed {} entities across {} frames", game.world().deleted_, kFrameLimit)
+    .debug("Spawned {} entities across {} frames", game.world().spawned_, kFrameLimit)
     .debug("Remaining entities: {}", game.world().entity_registry().registered());
 
   const float avg_work_time = total_work_ms / static_cast<float>(kFrameLimit);
@@ -60,5 +84,12 @@ int main() {
     .debug("Average framerate: {:.2f} FPS", 1000.0f / avg_work_time)
     .debug("Peak work frametime: {:.5f} ms", max_work_ms)
     .debug("Lowest framerate: {:.2f} FPS", 1000.0f / max_work_ms);
+  const auto& gs = grid.timing_stats();
+  if (gs.frames > 0) {
+    logger.debug("Avg grid build: {:.5f} ms | Avg grid query: {:.5f} ms",
+                gs.build_ms / static_cast<double>(gs.frames),
+                gs.query_ms / static_cast<double>(gs.frames));
+  }
+
   return 0;
 }

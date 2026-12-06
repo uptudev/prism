@@ -4,10 +4,6 @@ module;
 #include <cstdint>
 #include <thread>
 
-#if defined(_MSC_VER)
-  #include <intrin.h>
-#endif
-
 #if defined(_WIN32)
   #ifndef WIN32_LEAN_AND_MEAN
     #define WIN32_LEAN_AND_MEAN
@@ -24,17 +20,6 @@ module clock;
 import aliases;
 
 namespace core {
-
-  /** Emits a short hardware spin-wait hint (`_mm_pause` / `pause`, or `yield` fallback). */
-  inline void cpu_pause() {
-#if defined(_MSC_VER)
-    _mm_pause();
-#elif defined(__x86_64__) || defined(_M_X64)
-    __asm__ __volatile__("pause" ::: "memory");
-#else
-    std::this_thread::yield();
-#endif
-  }
 
   /** Concrete `FrameTimer` managing `timeBeginPeriod` / `timeEndPeriod` on Windows. */
   class FrameTimerImpl final : public FrameTimer {

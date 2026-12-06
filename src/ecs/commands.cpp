@@ -52,6 +52,17 @@ export namespace ecs {
     eastl::vector<Entity> entities;
   };
 
+  struct CollisionPair {
+    Entity a, b;
+    uint16_t arch_a, arch_b;
+    uint32_t row_a, row_b;
+    float dist_sq, r_sum;
+  };
+
+  struct alignas(64) CollisionBucket {
+    eastl::vector<CollisionPair> pairs;
+  };
+
   /**
    * Non-owning table of raw archetype pointers + `EntityRegistry*` owned by `World`.
    * Allows `Commands` and `BackRefTable` to resolve archetypes and component columns
