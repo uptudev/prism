@@ -12,7 +12,7 @@
   <a href="#roadmap--todos"><img src="https://img.shields.io/badge/status-ECS_mostly_done-purple?style=flat-square" alt="Status" /></a>
   <a href="#roadmap"><img src="https://img.shields.io/github/repo-size/uptudev/prism?style=flat-square&color=f92672" alt="Repository size" /></a>
   <a href="https://github.com/uptudev/prism/tree/main"><img
-src="https://img.shields.io/endpoint?url=https://tokei.kojix2.net/badge/github/uptudev/prism/lines?style=flat-square" alt="Lines of code" /></a>
+src="https://img.shields.io/endpoint?url=https://tokei.kojix2.net/badge/github/uptudev/prism/lines&style=flat-square" alt="Lines of code" /></a>
 </div>
 
 ___
