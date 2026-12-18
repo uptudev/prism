@@ -72,6 +72,7 @@ export namespace ecs {
     Columns columns;
 
     void push_back(T val);
+    void reserve(usize capacity);
     void swap_and_pop(usize index);
     Span span();
     Ref get(usize i);
@@ -101,6 +102,7 @@ export namespace ecs {
     using Span = eastl::tuple<>;
 
     EA_FORCE_INLINE void push_back(T) noexcept {}
+    EA_FORCE_INLINE void reserve(usize capacity) noexcept {}
     EA_FORCE_INLINE void swap_and_pop(usize) noexcept {}
     EA_FORCE_INLINE Span span() const noexcept { return {}; }
     EA_FORCE_INLINE Ref get(usize) const noexcept { return T{}; }
@@ -133,6 +135,7 @@ export namespace ecs {
 
     eastl::vector<Entity>& get_entities() { return data.template get<eastl::vector<Entity>>(); }
     void spawn(Entity id, Cs... components);
+    void reserve(usize capacity);
 
     /**
      * Removes `row` in O(1) via swap-and-pop across all columns, returning the
@@ -162,6 +165,13 @@ export namespace ecs {
   };
 
   // --- ComponentStorage Implementation ---
+
+  template <typename T>
+  void ComponentStorage<T, false>::reserve(usize capacity) {
+    eastl::apply([capacity](auto&... cols) {
+      (cols.reserve(capacity), ...);
+    }, columns);
+  }
 
   template <typename T>
   void ComponentStorage<T, false>::push_back(T val) {
@@ -220,6 +230,13 @@ export namespace ecs {
   }
 
   // --- Archetype Implementation ---
+
+  template <typename... Cs>
+  void Archetype<Cs...>::reserve(usize capacity) {
+    get_entities().reserve(capacity);
+    (get_row<Cs>().reserve(capacity), ...);
+  }
+
 
   template <typename... Cs>
   void Archetype<Cs...>::spawn(Entity id, Cs... components) {
