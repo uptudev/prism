@@ -34,16 +34,25 @@ export namespace ecs {
     struct Runner<Parallel, gen::List<Sys...>> {
       template <typename WorldType>
       static EA_FORCE_INLINE void run(WorldType& world, float dt) {
-        (execute_system<Parallel, Sys>(world, dt, typename Sys::Components{}), ...);
+        (dispatch<Parallel, Sys>(world, dt), ...);
       }
     };
 
-    template <bool Parallel, typename SystemType, typename WorldType, typename... Cs>
-    static EA_FORCE_INLINE void execute_system(WorldType& world, float dt, gen::List<Cs...>) {
-      if constexpr (Parallel) {
-        world.template view<Cs...>().template par_each<SystemType>(dt);
+    template <bool Parallel, typename SystemType, typename WorldType>
+    static EA_FORCE_INLINE void dispatch(WorldType& world, float dt) {
+      if constexpr (requires { typename SystemType::Filter; }) {
+        execute_system<Parallel, SystemType>(world, dt, typename SystemType::Components{}, typename SystemType::Filter{});
       } else {
-        world.template view<Cs...>().template each<SystemType>(dt);
+        execute_system<Parallel, SystemType>(world, dt, typename SystemType::Components{}, gen::List<>{});
+      }
+    }
+
+    template <bool Parallel, typename SystemType, typename WorldType, typename... Cs, typename... Filters>
+    static EA_FORCE_INLINE void execute_system(WorldType& world, float dt, gen::List<Cs...>, gen::List<Filters...>) {
+      if constexpr (Parallel) {
+        world.template view<Cs..., Filters...>().template par_each<SystemType>(dt);
+      } else {
+        world.template view<Cs..., Filters...>().template each<SystemType>(dt);
       }
     }
   };

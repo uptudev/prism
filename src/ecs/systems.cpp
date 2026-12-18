@@ -6,6 +6,7 @@ module;
 #define NO_VEC static constexpr bool kNoVectorize = true;
 #define DO(...) EA_FORCE_INLINE static void update(__VA_ARGS__)
 #define WITH(...) using Components = gen::List<__VA_ARGS__>;
+#define FILTER(...) using Filter = gen::List<__VA_ARGS__>;
 
 /**
  * Stateless ECS systems and system-group type lists.
@@ -103,5 +104,7 @@ export namespace ecs::systems {
 
 } // namespace ecs::systems
 
+#undef NO_VEC
 #undef DO
 #undef WITH
+#undef FILTER

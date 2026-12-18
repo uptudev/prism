@@ -24,6 +24,45 @@ import thread_pool;
 
 export namespace ecs {
 
+  template <typename... Cs>
+  struct With {};
+
+  template <typename... Cs>
+  struct Without {};
+
+  namespace filter {
+    template <typename T> struct IsWith : std::false_type {};
+    template <typename... Cs> struct IsWith<With<Cs...>> : std::true_type {};
+
+    template <typename T> struct IsWithout : std::false_type {};
+    template <typename... Cs> struct IsWithout<Without<Cs...>> : std::true_type {};
+
+    template <typename T>
+    struct FilterList { using type = gen::List<T>; };
+    template <typename... Cs>
+    struct FilterList<With<Cs...>> { using type = gen::List<Cs...>; };
+    template <typename... Cs>
+    struct FilterList<Without<Cs...>> { using type = gen::List<Cs...>; };
+
+    template <typename... Lists> struct ConcatLists;
+    template <> struct ConcatLists<> { using type = gen::List<>; };
+    template <typename... As> struct ConcatLists<gen::List<As...>> { using type = gen::List<As...>; };
+    template <typename... As, typename... Bs, typename... Rest>
+    struct ConcatLists<gen::List<As...>, gen::List<Bs...>, Rest...> {
+      using type = typename ConcatLists<gen::List<As..., Bs...>, Rest...>::type;
+    };
+
+    template <typename ArchComps, typename ReqList, typename ExclList>
+    struct MatchesQuery : std::false_type {};
+
+    template <typename ArchComps, typename... Reqs, typename... Excls>
+    struct MatchesQuery<ArchComps, gen::List<Reqs...>, gen::List<Excls...>> {
+      static constexpr bool value =
+        gen::HasAllComponents<ArchComps, Reqs...> &&
+        !(gen::Contains<Excls, ArchComps>::value || ...);
+    };
+  } // namespace filter
+
   /** Unified system invocation probing optional `Commands` and `Entity` leading arguments. */
   template <typename SystemType, typename... Cs>
   EA_FORCE_INLINE void invoke_system(Commands cmd, Entity entity, float dt, Cs&&... components) {
@@ -39,10 +78,25 @@ export namespace ecs {
   }
 
   /**
-   * Non-owning query view matching all archetypes containing `QueryCs...`.
+   * Non-owning query view matching archetypes by component presence (`Cs...`, `With<...>`)
+   * and exclusion (`Without<...>`).
    */
-  template <typename WorldType, typename... QueryCs>
+  template <typename WorldType, typename... QueryParams>
   class View {
+    using DataList = typename filter::ConcatLists<
+      std::conditional_t<!filter::IsWith<QueryParams>::value && !filter::IsWithout<QueryParams>::value, gen::List<QueryParams>, gen::List<>>...
+    >::type;
+
+    using WithList = typename filter::ConcatLists<
+      std::conditional_t<filter::IsWith<QueryParams>::value, typename filter::FilterList<QueryParams>::type, gen::List<>>...
+    >::type;
+
+    using WithoutList = typename filter::ConcatLists<
+      std::conditional_t<filter::IsWithout<QueryParams>::value, typename filter::FilterList<QueryParams>::type, gen::List<>>...
+    >::type;
+
+    using RequiredList = typename filter::ConcatLists<DataList, WithList>::type;
+
   public:
     explicit View(WorldType& w) noexcept : world_(w) {}
 
@@ -62,10 +116,24 @@ export namespace ecs {
     void par_each(float dt);
 
   private:
+    template <typename Arch>
+    static constexpr bool kMatchesArch = filter::MatchesQuery<typename Arch::Components, RequiredList, WithoutList>::value;
+
+    template <typename... Cs>
+    static auto make_storage_tuple(auto& arch, gen::List<Cs...>) {
+      return eastl::make_tuple(&arch.template get_row<Cs>()...);
+    }
+
+    template <typename List> struct DataListToStorageTuple;
+    template <typename... Cs> struct DataListToStorageTuple<gen::List<Cs...>> {
+      using type = eastl::tuple<ComponentStorage<Cs>*...>;
+    };
+
+
     struct ArchetypeContext {
       Entity* entities;
       WorldType* world;
-      eastl::tuple<ComponentStorage<QueryCs>*...> component_arrays;
+      typename DataListToStorageTuple<DataList>::type component_arrays;
       float dt;
       a_usize* pending_counter;
     };
@@ -87,27 +155,27 @@ export namespace ecs {
 
   // --- View Implementation ---
 
-  template <typename WorldType, typename... QueryCs>
+  template <typename WorldType, typename... QueryParams>
   template <typename Fn>
-  void View<WorldType, QueryCs...>::each(Fn&& fn) {
+  void View<WorldType, QueryParams...>::each(Fn&& fn) {
     eastl::apply([&](auto&... archs) {
       (iterate_archetype(archs, std::forward<Fn>(fn)), ...);
     }, world_.archetypes_);
   }
 
-  template <typename WorldType, typename... QueryCs>
+  template <typename WorldType, typename... QueryParams>
   template <typename SystemType>
-  void View<WorldType, QueryCs...>::each(float dt) {
+  void View<WorldType, QueryParams...>::each(float dt) {
     Commands cmd = world_.commands();
     each([cmd, dt](Entity entity, auto&&... components) LAMBDA_FORCE_INLINE {
       invoke_system<SystemType>(cmd, entity, dt, std::forward<decltype(components)>(components)...);
     });
   }
 
-  template <typename WorldType, typename... QueryCs>
+  template <typename WorldType, typename... QueryParams>
   template <typename Arch, typename Fn>
-  void View<WorldType, QueryCs...>::iterate_archetype(Arch& arch, Fn&& fn) {
-    if constexpr (gen::HasAllComponents<typename Arch::Components, QueryCs...>) {
+  void View<WorldType, QueryParams...>::iterate_archetype(Arch& arch, Fn&& fn) {
+    if constexpr (gen::HasAllComponents<typename Arch::Components, QueryParams...>) {
       const uint32_t n = static_cast<uint32_t>(arch.count);
       if (n == 0) [[unlikely]] return;
 
@@ -132,13 +200,15 @@ export namespace ecs {
         });
       };
 
-      unpack_all(unpack_all, eastl::tuple<>{}, &arch.template get_row<QueryCs>()...);
+      [&]<typename... Cs>(gen::List<Cs...>) LAMBDA_FORCE_INLINE {
+        unpack_all(unpack_all, eastl::tuple<>{}, &arch.template get_row<Cs>()...);
+      }(DataList{});
     }
   }
 
-  template <typename WorldType, typename... QueryCs>
+  template <typename WorldType, typename... QueryParams>
   template <typename SystemType>
-  void View<WorldType, QueryCs...>::par_each(float dt) {
+  void View<WorldType, QueryParams...>::par_each(float dt) {
     constexpr usize kMaxTotalChunks = 512;
     constexpr usize kMinChunkSize = 64;
     constexpr usize kTotalArchetypes = std::tuple_size_v<decltype(world_.archetypes_)>;
@@ -147,7 +217,7 @@ export namespace ecs {
     usize matching_archetypes = 0;
     eastl::apply([&](auto&... archs) {
       auto count_arch = [&](auto& arch) {
-        if constexpr (gen::HasAllComponents<typename std::decay_t<decltype(arch)>::Components, QueryCs...>) {
+        if constexpr (kMatchesArch<std::decay_t<decltype(arch)>>) {
           if (arch.count > 0) {
             total_matching_entities += arch.count;
             ++matching_archetypes;
@@ -176,14 +246,14 @@ export namespace ecs {
     eastl::fixed_vector<ChunkJob, kMaxTotalChunks, true> jobs;
 
     auto build_chunks = [&](auto& arch) {
-      if constexpr (gen::HasAllComponents<typename std::decay_t<decltype(arch)>::Components, QueryCs...>) {
+      if constexpr (kMatchesArch<std::decay_t<decltype(arch)>>) {
         const usize total_entities = arch.count;
         if (total_entities == 0) return;
 
         contexts.push_back(ArchetypeContext{
           arch.get_entities().data(),
           &world_,
-          eastl::make_tuple(&arch.template get_row<QueryCs>()...),
+          make_storage_tuple(arch, DataList{}),
           dt,
           &pending_jobs
         });
@@ -222,9 +292,9 @@ export namespace ecs {
     }
   }
 
-  template <typename WorldType, typename... QueryCs>
+  template <typename WorldType, typename... QueryParams>
   template <typename SystemType>
-  void View<WorldType, QueryCs...>::execute_chunk_job(void* raw_payload) {
+  void View<WorldType, QueryParams...>::execute_chunk_job(void* raw_payload) {
     auto* payload = static_cast<ChunkJob*>(raw_payload);
     const auto* ctx = payload->ctx;
     const float local_dt = ctx->dt;
@@ -259,7 +329,7 @@ export namespace ecs {
       });
     };
 
-    eastl::apply([&](ComponentStorage<QueryCs>*... raw_cols) LAMBDA_FORCE_INLINE {
+    eastl::apply([&](auto*... raw_cols) LAMBDA_FORCE_INLINE {
       unpack_all(unpack_all, eastl::tuple<>{}, raw_cols...);
     }, ctx->component_arrays);
 

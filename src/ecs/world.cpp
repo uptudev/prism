@@ -44,7 +44,7 @@ struct WorldFromList<gen::List<Archetypes...>> {
 template <typename... Archetypes>
 class World {
 public:
-  template <typename WorldType, typename... QueryCs>
+  template <typename WorldType, typename... QueryParams>
   friend class View;
 
   World() noexcept;
@@ -95,8 +95,8 @@ public:
   }
 
   /** Returns a query view over every archetype containing all of `QueryCs...`. */
-  template <typename... QueryCs>
-  [[nodiscard]] auto view() { return View<World<Archetypes...>, QueryCs...>(*this); }
+  template <typename... QueryParams>
+  [[nodiscard]] auto view() { return View<World<Archetypes...>, QueryParams...>(*this); }
 
   using ArchetypeTuple = eastl::tuple<Archetypes...>;
 
