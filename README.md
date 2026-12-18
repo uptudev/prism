@@ -251,7 +251,7 @@ rows descending to minimize random cache misses during swap-and-pop.
 - [ ] **Query filters (`With<...>`, `Without<...>`, `Changed<...>`):** Extend `View` 
 matching beyond exact component presence to support exclusion filters and change 
 detection.
-- [ ] **Dynamic chunk sizing:** Scale `kTargetChunks` in `View::par_each` based 
+- [x] **Dynamic chunk sizing:** Scale `kTargetChunks` in `View::par_each` based 
 on `pool.thread_count()` rather than a hardcoded constant (`128`), and guard 
 against `jobs` exceeding `kMaxTotalChunks`.
 - [ ] **System dependency / stage graph:** Allow grouping systems into parallelizable 

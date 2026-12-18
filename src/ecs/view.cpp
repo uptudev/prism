@@ -139,16 +139,19 @@ export namespace ecs {
   template <typename WorldType, typename... QueryCs>
   template <typename SystemType>
   void View<WorldType, QueryCs...>::par_each(float dt) {
-    constexpr usize kTargetChunks = 128;
-    constexpr usize kMaxTotalChunks = kTargetChunks * 8;
+    constexpr usize kMaxTotalChunks = 512;
     constexpr usize kMinChunkSize = 64;
     constexpr usize kTotalArchetypes = std::tuple_size_v<decltype(world_.archetypes_)>;
 
     usize total_matching_entities = 0;
+    usize matching_archetypes = 0;
     eastl::apply([&](auto&... archs) {
       auto count_arch = [&](auto& arch) {
         if constexpr (gen::HasAllComponents<typename std::decay_t<decltype(arch)>::Components, QueryCs...>) {
-          total_matching_entities += arch.count;
+          if (arch.count > 0) {
+            total_matching_entities += arch.count;
+            ++matching_archetypes;
+          }
         }
       };
       (count_arch(archs), ...);
@@ -156,7 +159,13 @@ export namespace ecs {
 
     if (total_matching_entities == 0) return;
 
-    const usize raw_chunk = std::max(kMinChunkSize, (total_matching_entities + kTargetChunks - 1) / kTargetChunks);
+    const usize workers = std::max<usize>(1, world_.worker_count());
+    const usize target_chunks = std::clamp<usize>(workers * 2, matching_archetypes, kMaxTotalChunks);
+    const usize max_chunks_for_entities = std::max<usize>(1, kMaxTotalChunks - matching_archetypes);
+
+    const usize by_workers = (total_matching_entities + target_chunks - 1) / target_chunks;
+    const usize by_cap = (total_matching_entities + max_chunks_for_entities - 1) / max_chunks_for_entities;
+    const usize raw_chunk = std::max({ kMinChunkSize, by_workers, by_cap });
     const usize chunk_size = align_up(raw_chunk, 16);
 
     a_usize pending_jobs{0};
