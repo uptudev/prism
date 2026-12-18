@@ -1,7 +1,9 @@
 module;
 #include "EABase/eabase.h"
 #include <EASTL/tuple.h>
+#include <atomic>
 
+#define NO_VEC static constexpr bool kNoVectorize = true;
 #define DO(...) EA_FORCE_INLINE static void update(__VA_ARGS__)
 #define WITH(...) using Components = gen::List<__VA_ARGS__>;
 
@@ -75,23 +77,29 @@ export namespace ecs::systems {
       NoAccum,
       DamageAccum& victim_accum
     ) noexcept {
-      victim_accum.hp += dmg.hp;
+      std::atomic_ref<unsigned int>(victim_accum.hp).fetch_add(dmg.hp, mem_rlx);
     }
 
     struct OtherApply {
       WITH(Health)
-      DO(ecs::Commands cmd, ecs::Entity entity, Health& hp, DamageAccum& accum, float) {
-        if (accum.hp == 0) return;
+      DO(Health& hp, DamageAccum& accum, float) {
         hp.hp = (hp.hp > accum.hp) ? (hp.hp - accum.hp) : 0;
         accum.hp = 0;
-        if (hp.hp == 0) cmd.destroy(entity);
       }
     };
+  };
+
+  struct DeathSystem {
+    WITH(Health)
+    NO_VEC DO(ecs::Commands cmd, ecs::Entity entity, const Health& hp, float) {
+      if (hp.hp == 0) [[unlikely]] cmd.destroy(entity);
+    }
   };
 
   /** Ordered physics update pipeline executed each frame. */
   using PhysicsSystems = List<MovementSystem/*, BulletCleanupSystem */>;
   using CollisionRules = List<DamageRule>;
+  using CleanupSystems = List<DeathSystem>;
 
 } // namespace ecs::systems
 

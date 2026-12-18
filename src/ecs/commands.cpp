@@ -54,7 +54,6 @@ export namespace ecs {
   };
 
   struct CollisionPair {
-    Entity a, b;
     uint16_t arch_a, arch_b;
     uint32_t row_a, row_b;
     float dist_sq, r_sum;

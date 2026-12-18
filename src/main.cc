@@ -1,4 +1,5 @@
 #include <EASTL/tuple.h>
+#include <SDL3/SDL.h>
 #include <random>
 
 import core;
@@ -16,10 +17,9 @@ int main() {
   auto game = core::Game<GameWorld>::create()
     .with_par([](GameWorld& w, float dt) {
       CollisionPipeline::resolve_par<systems::CollisionRules>(w, dt);
+      Pipeline::run_par<systems::CleanupSystems>(w, dt);
       Pipeline::run_par<systems::PhysicsSystems>(w, dt);
       grid.rebuild_and_query<systems::CollisionRules>(w);
-    })
-    .with_sync([](GameWorld& w, float) {
       CollisionPipeline::accumulate<systems::CollisionRules>(w);
     });
   auto& logger = debug::Logger::init();
@@ -38,7 +38,7 @@ int main() {
     DamageAccum{0}
   );
 
-  for (usize i = 0; i < 62500; ++i) {
+  for (usize i = 0; i < 250000; ++i) {
     auto _enemy = game.world().spawn<Enemy>(
       Position{pos_xy(rng), pos_xy(rng), pos_z(rng)},
       Velocity{vel_dist(rng), vel_dist(rng), vel_dist(rng)},

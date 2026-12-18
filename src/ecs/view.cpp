@@ -234,9 +234,16 @@ export namespace ecs {
           self(self, next_getters, rest_cols...);
         } else {
           eastl::apply([&](auto... component_getters) LAMBDA_FORCE_INLINE {
-            LOOP_IVDEP
-            for (uint32_t i = 0; i < count; ++i) {
-              invoke_system<SystemType>(cmd, entities[i], local_dt, component_getters(i)...);
+            if constexpr (requires { requires SystemType::kNoVectorize; }) {
+              for (uint32_t i = 0; i < count; ++i) {
+                invoke_system<SystemType>(cmd, entities[i], local_dt, component_getters(i)...);
+              }
+            }
+            else {
+              LOOP_IVDEP
+              for (uint32_t i = 0; i < count; ++i) {
+                invoke_system<SystemType>(cmd, entities[i], local_dt, component_getters(i)...);
+              }
             }
           }, next_getters);
         }

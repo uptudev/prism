@@ -1,14 +1,19 @@
 cmake_minimum_required(VERSION 3.28)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.28)
 project(
     prism
     VERSION 0.1.0
-    DESCRIPTION "dumb game engine"
+    DESCRIPTION "A data-first game engine"
     LANGUAGES CXX)
+
+# set the output directory for built objects.
+# This makes sure that the dynamic library goes into the build directory automatically.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIGURATION>")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIGURATION>")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_POLICY_VERSION_MINIMUM 3.28)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE INTERNAL "")
 
 set(CMAKE_CONFIGURATION_TYPES "Release;RelWithDebInfo;Debug" CACHE STRING "" FORCE)
@@ -24,6 +29,7 @@ endif()
 add_subdirectory(libs/EASTL)
 set(SNMALLOC_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 add_subdirectory(libs/snmalloc)
+add_subdirectory(libs/SDL)
 
 file(GLOB_RECURSE MODULE_FILES CONFIGURE_DEPENDS "src/*.cpp")
 file(GLOB_RECURSE NONMODULE_FILES CONFIGURE_DEPENDS "src/*.cc")
@@ -34,7 +40,11 @@ target_sources(${PROJECT_NAME}
     BASE_DIRS src
     FILES ${MODULE_FILES}
 )
-target_link_libraries(${PROJECT_NAME} PRIVATE EASTL snmalloc)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+  EASTL
+  snmalloc
+  SDL3::SDL3
+)
 
 if(MSVC)
   target_compile_options(${PROJECT_NAME} PRIVATE
