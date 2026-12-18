@@ -307,16 +307,17 @@ void World<Archetypes...>::flush_destroy() {
   for (usize i = 0; i < worker_count_; ++i) {
     auto& bucket = buckets_[i].destroy;
     if (bucket.entities.empty()) continue;
+
     for (Entity e : bucket.entities) {
       const EntityLocation* loc = ent_registry_.get_location(e);
-      if (!loc) [[unlikely]] continue;  // already dead; duplicate free attempt
+      if (!loc) [[unlikely]] continue; // Already dead or duplicate destroy in same frame
 
       const uint32_t arch_idx = loc->archetype_index;
       const uint32_t row = loc->row;
 
       back_refs_.invalidate_all(e, table_);
       ent_registry_.free(e);
-      destroy_buffer_.push_back(PendingDestroy { arch_idx, row, e });
+      destroy_buffer_.push_back(PendingDestroy{arch_idx, row, e});
       ++deleted_;
     }
     bucket.entities.clear();
@@ -324,6 +325,7 @@ void World<Archetypes...>::flush_destroy() {
 
   if (destroy_buffer_.empty()) return;
 
+  // Sort by archetype ascending, row descending so swap-and-pop never invalidates earlier rows
   std::sort(destroy_buffer_.begin(), destroy_buffer_.end(), [](const PendingDestroy& a, const PendingDestroy& b) {
     if (a.arch_idx != b.arch_idx) return a.arch_idx < b.arch_idx;
     return a.row > b.row;
@@ -342,6 +344,10 @@ void World<Archetypes...>::flush_spawn() {
   constexpr usize kNumArchetypes = sizeof...(Archetypes);
   eastl::array<usize, kNumArchetypes> spawn_counts{};
   bool any_spawns = false;
+
+  for (usize i = 0; i < worker_count_; ++i) {
+    auto& bucket = buckets_[i].spawn;
+    if (bucket.empty()) continue;
     any_spawns = true;
 
     const std::byte* base = bucket.byte_data();
@@ -367,10 +373,6 @@ void World<Archetypes...>::flush_spawn() {
     };
     (reserve_arch.template operator()<Is>(), ...);
   }(std::make_index_sequence<kNumArchetypes>());
-
-  for (usize i = 0; i < worker_count_; ++i) {
-    auto& bucket = buckets_[i].spawn;
-    if (bucket.empty()) continue;
 
   for (usize i = 0; i < worker_count_; ++i) {
     auto& bucket = buckets_[i].spawn;
