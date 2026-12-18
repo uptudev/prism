@@ -1,6 +1,8 @@
 module;
 #include "EASTL/array.h"
 #include "EASTL/tuple.h"
+#include "EASTL/vector.h"
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -166,6 +168,12 @@ private:
     type_id<typename Archetypes::Components>()...
   };
 
+  struct PendingDestroy {
+    uint32_t arch_idx;
+    uint32_t row;
+    Entity entity;
+  };
+
   eastl::tuple<Archetypes...> archetypes_;
   EntityRegistry ent_registry_;
   BackRefTable<WorldTable> back_refs_;
@@ -173,6 +181,7 @@ private:
   WorldTable table_{};
   usize worker_count_ = 0;
   std::unique_ptr<WorkerBuckets[]> buckets_;
+  eastl::vector<PendingDestroy> destroy_buffer_;
 };
 
 // --- World Implementation ---
@@ -293,16 +302,76 @@ void World<Archetypes...>::bind_ref(Entity owner, Entity target) {
 
 template <typename... Archetypes>
 void World<Archetypes...>::flush_destroy() {
+  destroy_buffer_.clear();
+
   for (usize i = 0; i < worker_count_; ++i) {
     auto& bucket = buckets_[i].destroy;
     if (bucket.entities.empty()) continue;
-    for (Entity e : bucket.entities) destroy(e);
+    for (Entity e : bucket.entities) {
+      const EntityLocation* loc = ent_registry_.get_location(e);
+      if (!loc) [[unlikely]] continue;  // already dead; duplicate free attempt
+
+      const uint32_t arch_idx = loc->archetype_index;
+      const uint32_t row = loc->row;
+
+      back_refs_.invalidate_all(e, table_);
+      ent_registry_.free(e);
+      destroy_buffer_.push_back(PendingDestroy { arch_idx, row, e });
+      ++deleted_;
+    }
     bucket.entities.clear();
+  }
+
+  if (destroy_buffer_.empty()) return;
+
+  std::sort(destroy_buffer_.begin(), destroy_buffer_.end(), [](const PendingDestroy& a, const PendingDestroy& b) {
+    if (a.arch_idx != b.arch_idx) return a.arch_idx < b.arch_idx;
+    return a.row > b.row;
+  });
+
+  for (const PendingDestroy& pd : destroy_buffer_) {
+    Entity moved_entity = kDestroyTable[pd.arch_idx](arch_ptrs_[pd.arch_idx], pd.row);
+    if (moved_entity != pd.entity) {
+      ent_registry_.update_row(moved_entity, pd.row);
+    }
   }
 }
 
 template <typename... Archetypes>
 void World<Archetypes...>::flush_spawn() {
+  constexpr usize kNumArchetypes = sizeof...(Archetypes);
+  eastl::array<usize, kNumArchetypes> spawn_counts{};
+  bool any_spawns = false;
+    any_spawns = true;
+
+    const std::byte* base = bucket.byte_data();
+    usize cursor = 0;
+    const usize end = bucket.byte_size();
+    while (cursor < end) {
+      SpawnRecordHeader header;
+      std::memcpy(&header, base + cursor, sizeof(SpawnRecordHeader));
+      spawn_counts[header.arch_idx]++;
+      cursor = header.next_offset;
+    }
+  }
+
+  if (!any_spawns) return;
+
+  // Pre-reserve target archetype columns once per frame before replaying
+  [&]<usize... Is>(std::index_sequence<Is...>) {
+    auto reserve_arch = [&]<usize I>() {
+      if (spawn_counts[I] > 0) {
+        auto& arch = eastl::get<I>(archetypes_);
+        arch.reserve(arch.count + spawn_counts[I]);
+      }
+    };
+    (reserve_arch.template operator()<Is>(), ...);
+  }(std::make_index_sequence<kNumArchetypes>());
+
+  for (usize i = 0; i < worker_count_; ++i) {
+    auto& bucket = buckets_[i].spawn;
+    if (bucket.empty()) continue;
+
   for (usize i = 0; i < worker_count_; ++i) {
     auto& bucket = buckets_[i].spawn;
     if (bucket.empty()) continue;
