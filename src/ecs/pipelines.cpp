@@ -131,7 +131,7 @@ export namespace ecs {
         auto run_stage = [&]<typename... Sys>(gen::List<Sys...>) {
           using DummyView = decltype(view_for<S1>(world));
           eastl::fixed_vector<typename DummyView::ArchetypeContext, 64, true> ctx_s1;
-          eastl::fixed_vector<typename DummyView::ChunkJob, 512, true> jobs;
+          eastl::fixed_vector<ViewChunkJob, 512, true> jobs;
 
           auto dispatch_one = [&]<typename SysT>() {
             using V = decltype(view_for<SysT>(world));
@@ -147,7 +147,7 @@ export namespace ecs {
 
         // Allocate all per-system ArchetypeContext arenas on the stack frame so they outlive wait_jobs!
         auto exec_all = [&]<typename... Sys>(gen::List<Sys...>) {
-          eastl::fixed_vector<typename decltype(view_for<S1>(world))::ChunkJob, 1024, true> shared_jobs;
+          eastl::fixed_vector<ViewChunkJob, 1024, true> shared_jobs;
           auto arenas = eastl::make_tuple(
             eastl::fixed_vector<typename decltype(view_for<Sys>(world))::ArchetypeContext, 64, true>{}...
           );

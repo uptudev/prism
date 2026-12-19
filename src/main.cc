@@ -16,9 +16,7 @@ int main() {
   static SpatialGrid grid{2.0f};
   auto game = core::Game<GameWorld>::create()
     .with_par([](GameWorld& w, float dt) {
-      CollisionPipeline::resolve_par<systems::CollisionRules>(w, dt);
-      Pipeline::run_par<systems::CleanupSystems>(w, dt);
-      Pipeline::run_par<systems::PhysicsSystems>(w, dt);
+      Pipeline::run_par<systems::PrePhysicsSystems>(w, dt);
       grid.rebuild_and_query<systems::CollisionRules>(w);
       CollisionPipeline::accumulate<systems::CollisionRules>(w);
     });

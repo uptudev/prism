@@ -77,6 +77,12 @@ export namespace ecs {
     }
   }
 
+  struct ViewChunkJob {
+    const void* ctx;
+    usize start;
+    usize end;
+  };
+
   /**
    * Non-owning query view matching archetypes by component presence (`Cs...`, `With<...>`)
    * and exclusion (`Without<...>`).
@@ -160,12 +166,6 @@ export namespace ecs {
       a_usize* pending_counter;
     };
 
-    struct ChunkJob {
-      const ArchetypeContext* ctx;
-      usize start;
-      usize end;
-    };
-
   };
 
   // --- View Implementation ---
@@ -227,7 +227,7 @@ export namespace ecs {
     a_usize pending_jobs{0};
     core::JobQueue* local_queue = core::tls_local_queue;
     eastl::fixed_vector<ArchetypeContext, 64, true> contexts;
-    eastl::fixed_vector<ChunkJob, 512, true> jobs;
+    eastl::fixed_vector<ViewChunkJob, 512, true> jobs;
     enqueue_par<SystemType>(dt, local_queue, pending_jobs, contexts, jobs);
     if (pending_jobs.load(mem_rlx) > 0) wait_jobs(local_queue, pending_jobs);
   }
@@ -283,7 +283,7 @@ export namespace ecs {
 
         for (usize start = 0; start < total_entities; start += chunk_size) {
           usize end = std::min(start + chunk_size, total_entities);
-          jobs.push_back(ChunkJob{ctx_ptr, start, end});
+          jobs.push_back(ViewChunkJob{ctx_ptr, start, end});
         }
       }
     };
@@ -308,8 +308,8 @@ export namespace ecs {
   template <typename WorldType, typename... QueryParams>
   template <typename SystemType>
   void View<WorldType, QueryParams...>::execute_chunk_job(void* raw_payload) {
-    auto* payload = static_cast<ChunkJob*>(raw_payload);
-    const auto* ctx = payload->ctx;
+    auto* payload = static_cast<ViewChunkJob*>(raw_payload);
+    const auto* ctx = static_cast<const ArchetypeContext*>(payload->ctx);
     const float local_dt = ctx->dt;
     const uint32_t count = static_cast<uint32_t>(payload->end - payload->start);
     const usize start = payload->start;

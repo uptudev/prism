@@ -62,9 +62,9 @@ export namespace ecs::systems {
     }
 
     struct OtherApply {
-      WITH(Health)
+      WITH(Health, DamageAccum)
       READS(DamageAccum)
-      WRITES(Health)
+      WRITES(Health, DamageAccum)
       DO(Health& hp, DamageAccum& accum, float) {
         hp.hp = (hp.hp > accum.hp) ? (hp.hp - accum.hp) : 0;
         accum.hp = 0;
@@ -75,15 +75,15 @@ export namespace ecs::systems {
   struct DeathSystem {
     WITH(Health)
     READS(Health)
+    WRITES()
     NO_VEC DO(ecs::Commands cmd, ecs::Entity entity, const Health& hp, float) {
       if (hp.hp == 0) [[unlikely]] cmd.destroy(entity);
     }
   };
 
   /** Ordered physics update pipeline executed each frame. */
-  using PhysicsSystems = List<MovementSystem/*, BulletCleanupSystem */>;
+  using PrePhysicsSystems = List<MovementSystem, DamageRule::OtherApply, DeathSystem>;
   using CollisionRules = List<DamageRule>;
-  using CleanupSystems = List<DeathSystem>;
 
 } // namespace ecs::systems
 
