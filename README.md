@@ -244,7 +244,7 @@ src/
 
 ## Roadmap / TODOs
 
-### ECS & Core Engine
+### ✔ ️ECS & Core Engine
 - [x] **Batch `flush_spawn()` / `flush_destroy()`:** Group deferred spawns by target 
 archetype to pre-reserve column capacity once per frame, and sort/compact `DestroyBucket` 
 rows descending to minimize random cache misses during swap-and-pop.
