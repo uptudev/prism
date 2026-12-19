@@ -1,6 +1,7 @@
 module;
 #include <EABase/eabase.h>
 #include "EASTL/fixed_vector.h"
+
 #include <cstddef>
 #include <type_traits>
 
@@ -9,6 +10,7 @@ module;
  */
 export module pipelines;
 import aliases;
+import entities;
 import generics;
 import thread_pool;
 import view;
@@ -32,16 +34,77 @@ export namespace ecs {
 
   private:
     // --- Compile-Time Access Set Extraction ---
+    template <typename T> struct ResReadTag {};
+    template <typename T> struct ResWriteTag {};
+    template <typename T> struct EventTag {};
+
+    template <typename FnPtr>
+    struct ExtractResAccess {
+      using Reads = gen::List<>;
+      using Writes = gen::List<>;
+    };
+
+    template <typename R, typename... Args>
+    struct ExtractResAccess<R (*)(Args...)> {
+      template <typename P>
+      static consteval auto map_read() {
+        using Raw = std::remove_cvref_t<P>;
+        if constexpr (requires { typename Raw::ptr; } && is_resource_param_v<Raw>) {
+          return [&]<template <typename> class W, typename T>(W<T>*) {
+            if constexpr (std::is_same_v<W<T>, Res<T>>) return gen::List<ResReadTag<T>>{};
+            else return gen::List<>{};
+          }(static_cast<Raw*>(nullptr));
+        } else return gen::List<>{};
+      }
+
+      template <typename P>
+      static consteval auto map_write() {
+        using Raw = std::remove_cvref_t<P>;
+        if constexpr (requires { typename Raw::ptr; } && is_resource_param_v<Raw>) {
+          return [&]<template <typename> class W, typename T>(W<T>*) {
+            if constexpr (std::is_same_v<W<T>, ResMut<T>>) return gen::List<ResWriteTag<T>>{};
+            else return gen::List<>{};
+          }(static_cast<Raw*>(nullptr));
+        } else return gen::List<>{};
+      }
+
+      using Reads = typename filter::ConcatLists<decltype(map_read<Args>())...>::type;
+      using Writes = typename filter::ConcatLists<decltype(map_write<Args>())...>::type;
+    };
+
+    template <typename EventList> struct MapEventTags;
+    template <typename... Events> struct MapEventTags<gen::List<Events...>> {
+      using type = gen::List<EventTag<Events>...>;
+    };
+
     template <typename Sys>
     static consteval auto get_reads() noexcept {
-      if constexpr (requires { typename Sys::Reads; }) return typename Sys::Reads{};
-      else return typename Sys::Components{};
+      using CompReads = decltype([] {
+        if constexpr (requires { typename Sys::Reads; }) return typename Sys::Reads{};
+        else return typename Sys::Components{};
+      }());
+      using ResReads = typename ExtractResAccess<decltype(&Sys::update)>::Reads;
+      using RawEventReads = decltype([] {
+        if constexpr (requires { typename Sys::ReadsEvents; }) return typename Sys::ReadsEvents{};
+        else return typename gen::List<>{};
+      }());
+      using EventReads = typename MapEventTags<RawEventReads>::type;
+      return typename filter::ConcatLists<CompReads, ResReads, EventReads>::type{};
     }
 
     template <typename Sys>
     static consteval auto get_writes() noexcept {
-      if constexpr (requires { typename Sys::Writes; }) return typename Sys::Writes{};
-      else return typename Sys::Components{};
+      using CompWrites = decltype([] {
+        if constexpr (requires { typename Sys::Writes; }) return typename Sys::Writes{};
+        else return typename Sys::Components{};
+      }());
+      using ResWrites = typename ExtractResAccess<decltype(&Sys::update)>::Writes;
+      using RawEventWrites = decltype([] {
+        if constexpr (requires { typename Sys::WritesEvents; }) return typename Sys::WritesEvents{};
+        else return typename gen::List<>{};
+      }());
+      using EventWrites = typename MapEventTags<RawEventWrites>::type;
+      return typename filter::ConcatLists<CompWrites, ResWrites, EventWrites>::type{};
     }
 
     template <typename ListA, typename ListB>
@@ -109,12 +172,32 @@ export namespace ecs {
     template <bool Parallel, typename Stages>
     struct StageRunner;
 
+    template <typename Sys, typename WorldType>
+    static EA_FORCE_INLINE void run_one_par(WorldType& world, float dt) {
+      if constexpr (std::is_same_v<typename Sys::Components, gen::List<>>) {
+        const auto res_tuple = bind_system_resources<Sys>(world);
+        invoke_system_with_res<Sys>(world.commands(), Entity{}, dt, res_tuple);
+      } else {
+        view_for<Sys>(world).template par_each<Sys>(dt);
+      }
+    }
+
+    template <typename Sys, typename WorldType>
+    static EA_FORCE_INLINE void run_one_sync(WorldType& world, float dt) {
+      if constexpr (std::is_same_v<typename Sys::Components, gen::List<>>) {
+        const auto res_tuple = bind_system_resources<Sys>(world);
+        invoke_system_with_res<Sys>(world.commands(), Entity{}, dt, res_tuple);
+      } else {
+        view_for<Sys>(world).template each<Sys>(dt);
+      }
+    }
+
     // Single-system stage fast path (uses standard par_each directly)
     template <typename OnlySys, typename... RestStages>
     struct StageRunner<true, gen::List<gen::List<OnlySys>, RestStages...>> {
       template <typename WorldType>
       static EA_FORCE_INLINE void run(WorldType& world, float dt) {
-        view_for<OnlySys>(world).template par_each<OnlySys>(dt);
+        run_one_par<OnlySys>(world, dt);
         StageRunner<true, gen::List<RestStages...>>::run(world, dt);
       }
     };
@@ -127,32 +210,22 @@ export namespace ecs {
         a_usize pending_jobs{0};
         core::JobQueue* local_queue = core::tls_local_queue;
 
-        // Per-system context & job arenas so pointers never invalidate across systems in the stage
-        auto run_stage = [&]<typename... Sys>(gen::List<Sys...>) {
-          using DummyView = decltype(view_for<S1>(world));
-          eastl::fixed_vector<typename DummyView::ArchetypeContext, 64, true> ctx_s1;
-          eastl::fixed_vector<ViewChunkJob, 512, true> jobs;
-
-          auto dispatch_one = [&]<typename SysT>() {
-            using V = decltype(view_for<SysT>(world));
-            eastl::fixed_vector<typename V::ArchetypeContext, 64, true> ctx_arena;
-            view_for<SysT>(world).template enqueue_par<SysT>(dt, local_queue, pending_jobs, ctx_arena, jobs);
-            // Note: ctx_arena lives until wait_jobs finishes at the end of run_stage!
-            if (pending_jobs.load(mem_rlx) > 0) {
-              // Wait per-arena if needed, or store type-erased contexts in a stage buffer
-            }
-          };
-          (void)dispatch_one;
-        };
-
         // Allocate all per-system ArchetypeContext arenas on the stack frame so they outlive wait_jobs!
         auto exec_all = [&]<typename... Sys>(gen::List<Sys...>) {
           eastl::fixed_vector<ViewChunkJob, 1024, true> shared_jobs;
           auto arenas = eastl::make_tuple(
             eastl::fixed_vector<typename decltype(view_for<Sys>(world))::ArchetypeContext, 64, true>{}...
           );
+          auto enqueue_or_run = [&]<usize I, typename SysT>() {
+            if constexpr (std::is_same_v<typename SysT::Components, gen::List<>>) {
+              const auto res_tuple = bind_system_resources<SysT>(world);
+              invoke_system_with_res<SysT>(world.commands(), Entity{}, dt, res_tuple);
+            } else {
+              view_for<SysT>(world).template enqueue_par<SysT>(dt, local_queue, pending_jobs, eastl::get<I>(arenas), shared_jobs);
+            }
+          };
           [&]<usize... Is>(std::index_sequence<Is...>) {
-            (view_for<Sys>(world).template enqueue_par<Sys>(dt, local_queue, pending_jobs, eastl::get<Is>(arenas), shared_jobs), ...);
+            (enqueue_or_run.template operator()<Is, Sys>(), ...);
           }(std::make_index_sequence<sizeof...(Sys)>{});
 
           if (pending_jobs.load(mem_rlx) > 0) {
@@ -177,7 +250,7 @@ export namespace ecs {
     struct StageRunner<false, gen::List<Sys...>> {
       template <typename WorldType>
       static EA_FORCE_INLINE void run_flat(WorldType& world, float dt) {
-        (view_for<Sys>(world).template each<Sys>(dt), ...);
+        (run_one_sync<Sys>(world, dt), ...);
       }
     };
   };

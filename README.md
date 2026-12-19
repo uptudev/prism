@@ -264,10 +264,10 @@ component fields with compile-time member-pointer binding (`bind_ref<&Comp::fiel
 and automatic invalidation on target destruction.
 
 ### Engine Subsystems & Data Layer
-- [ ] **World resources / singletons (`World::resource<T>()`):** Typed global state 
+- [x] **World resources / singletons (`World::resource<T>()`):** Typed global state 
 (`InputState`, `TimeState`, `Camera`, `PhysicsConfig`) injectable into systems 
 via `ecs::Res<T>` and `ecs::ResMut<T>`.
-- [ ] **Event / message bus (`EventQueue<T>`):** Double-buffered, lock-free per-worker 
+- [x] **Event / message bus (`EventQueue<T>`):** Double-buffered, lock-free per-worker 
 ring buffers flushed at frame boundaries (`CollisionEvent`, `DamageEvent`, `SpawnSoundEvent`) 
 to decouple systems.
 - [ ] **Handle-based asset manager:** Generational handle pool (`AssetHandle<Mesh>`, 

@@ -19,6 +19,7 @@ import archetypes;
 import clock;
 import commands;
 import entities;
+import events;
 import generics;
 import thread_pool;
 
@@ -63,18 +64,99 @@ export namespace ecs {
     };
   } // namespace filter
 
-  /** Unified system invocation probing optional `Commands` and `Entity` leading arguments. */
-  template <typename SystemType, typename... Cs>
-  EA_FORCE_INLINE void invoke_system(Commands cmd, Entity entity, float dt, Cs&&... components) {
-    if constexpr (requires { SystemType::update(cmd, entity, std::forward<Cs>(components)..., dt); }) {
-      SystemType::update(cmd, entity, std::forward<Cs>(components)..., dt);
-    } else if constexpr (requires { SystemType::update(cmd, std::forward<Cs>(components)..., dt); }) {
-      SystemType::update(cmd, std::forward<Cs>(components)..., dt);
-    } else if constexpr (requires { SystemType::update(entity, std::forward<Cs>(components)..., dt); }) {
-      SystemType::update(entity, std::forward<Cs>(components)..., dt);
-    } else {
-      SystemType::update(std::forward<Cs>(components)..., dt);
-    }
+  /** Read-only singleton resource handle injected into systems from `World`. */
+  template <typename T>
+  struct Res {
+    const T* ptr;
+    constexpr const T& get() const noexcept { return *ptr; }
+    constexpr const T& operator*() const noexcept { return *ptr; }
+    constexpr const T* operator->() const noexcept { return ptr; }
+  };
+
+  /** Mutable singleton resource handle injected into systems from `World`. */
+  template <typename T>
+  struct ResMut {
+    T* ptr;
+    constexpr T& get() const noexcept { return *ptr; }
+    constexpr T& operator*() const noexcept { return *ptr; }
+    constexpr T* operator->() const noexcept { return ptr; }
+  };
+
+  template <typename T> struct IsResourceParam : std::false_type {};
+  template <typename T> struct IsResourceParam<Res<T>> : std::true_type {};
+  template <typename T> struct IsResourceParam<ResMut<T>> : std::true_type {};
+  template <typename T>
+  inline constexpr bool is_resource_param_v = IsResourceParam<std::remove_cvref_t<T>>::value;
+
+  namespace detail {
+    template <typename... Lists> struct ConcatResLists;
+    template <> struct ConcatResLists<> { using type = gen::List<>; };
+    template <typename... As> struct ConcatResLists<gen::List<As...>> { using type = gen::List<As...>; };
+    template <typename... As, typename... Bs, typename... Rest>
+    struct ConcatResLists<gen::List<As...>, gen::List<Bs...>, Rest...> {
+      using type = typename ConcatResLists<gen::List<As..., Bs...>, Rest...>::type;
+    };
+  } // namespace detail
+
+  template <typename Param, typename WorldType>
+  EA_FORCE_INLINE auto fetch_resource(WorldType& world) {
+    using Raw = std::remove_cvref_t<Param>;
+    return [&]<template <typename> class Wrapper, typename T>(Wrapper<T>*) {
+      return Wrapper<T>{&world.template resource<T>()};
+    }(static_cast<Raw*>(nullptr));
+  }
+
+  template <typename FnPtr>
+  struct ExtractResourceParams { using type = gen::List<>; };
+
+  template <typename R, typename... Args>
+  struct ExtractResourceParams<R (*)(Args...)> {
+    using type = typename detail::ConcatResLists<
+      std::conditional_t<is_resource_param_v<Args>, gen::List<std::remove_cvref_t<Args>>, gen::List<>>...
+    >::type;
+  };
+
+  template <typename SystemType, typename WorldType>
+  EA_FORCE_INLINE auto bind_system_resources(WorldType& world) {
+    using ResList = typename ExtractResourceParams<decltype(&SystemType::update)>::type;
+    using ReadEventList = decltype([] {
+      if constexpr (requires { typename SystemType::ReadsEvents; }) return typename SystemType::ReadsEvents{};
+      else return gen::List<>{};
+    }());
+    using WriteEventList = decltype([] {
+      if constexpr (requires { typename SystemType::WritesEvents; }) return typename SystemType::WritesEvents{};
+      else return gen::List<>{};
+    }());
+
+    auto res_tuple = [&]<typename... ResParams>(gen::List<ResParams...>) LAMBDA_FORCE_INLINE {
+      return eastl::make_tuple(fetch_resource<ResParams>(world)...);
+    }(ResList{});
+
+    auto read_event_tuple = [&]<typename... Events>(gen::List<Events...>) LAMBDA_FORCE_INLINE {
+      return eastl::make_tuple(EventReader<Events>{world.template event_queue<Events>().read_span()}...);
+    }(ReadEventList{});
+
+    auto write_event_tuple = [&]<typename... Events>(gen::List<Events...>) LAMBDA_FORCE_INLINE {
+      return eastl::make_tuple(EventWriter<Events>{&world.template event_queue<Events>().local_buffer()}...);
+    }(WriteEventList{});
+
+    return eastl::tuple_cat(res_tuple, read_event_tuple, write_event_tuple);
+  }
+
+  /** Unified system invocation accepting pre-bound resource tuple `res_tuple` hoisted outside the entity loop. */
+  template <typename SystemType, typename ResTuple, typename... Cs>
+  EA_FORCE_INLINE void invoke_system_with_res(Commands cmd, Entity entity, float dt, const ResTuple& res_tuple, Cs&&... components) {
+    eastl::apply([&](const auto&... res_args) LAMBDA_FORCE_INLINE {
+      if constexpr (requires { SystemType::update(cmd, entity, std::forward<Cs>(components)..., res_args..., dt); }) {
+        SystemType::update(cmd, entity, std::forward<Cs>(components)..., res_args..., dt);
+      } else if constexpr (requires { SystemType::update(cmd, std::forward<Cs>(components)..., res_args..., dt); }) {
+        SystemType::update(cmd, std::forward<Cs>(components)..., res_args..., dt);
+      } else if constexpr (requires { SystemType::update(entity, std::forward<Cs>(components)..., res_args..., dt); }) {
+        SystemType::update(entity, std::forward<Cs>(components)..., res_args..., dt);
+      } else {
+        SystemType::update(std::forward<Cs>(components)..., res_args..., dt);
+      }
+    }, res_tuple);
   }
 
   struct ViewChunkJob {
@@ -182,15 +264,16 @@ export namespace ecs {
   template <typename SystemType>
   void View<WorldType, QueryParams...>::each(float dt) {
     Commands cmd = world_.commands();
-    each([cmd, dt](Entity entity, auto&&... components) LAMBDA_FORCE_INLINE {
-      invoke_system<SystemType>(cmd, entity, dt, std::forward<decltype(components)>(components)...);
+    const auto res_tuple = bind_system_resources<SystemType>(world_);
+    each([cmd, dt, &res_tuple](Entity entity, auto&&... components) LAMBDA_FORCE_INLINE {
+      invoke_system_with_res<SystemType>(cmd, entity, dt, res_tuple, std::forward<decltype(components)>(components)...);
     });
   }
 
   template <typename WorldType, typename... QueryParams>
   template <typename Arch, typename Fn>
   void View<WorldType, QueryParams...>::iterate_archetype(Arch& arch, Fn&& fn) {
-    if constexpr (gen::HasAllComponents<typename Arch::Components, QueryParams...>) {
+    if constexpr (kMatchesArch<Arch>) {
       const uint32_t n = static_cast<uint32_t>(arch.count);
       if (n == 0) [[unlikely]] return;
 
@@ -315,6 +398,7 @@ export namespace ecs {
     const usize start = payload->start;
     Entity* __restrict entities = ctx->entities + start;
     Commands cmd = ctx->world->commands();
+    const auto res_tuple = bind_system_resources<SystemType>(*ctx->world);
 
     auto unpack_all = [&](auto&& self, auto&& bound_getters, auto* first_col, auto*... rest_cols) LAMBDA_FORCE_INLINE {
       first_col->with_ptrs(first_col->span(), [&](auto* __restrict... ptrs) LAMBDA_FORCE_INLINE {
@@ -328,13 +412,13 @@ export namespace ecs {
           eastl::apply([&](auto... component_getters) LAMBDA_FORCE_INLINE {
             if constexpr (requires { requires SystemType::kNoVectorize; }) {
               for (uint32_t i = 0; i < count; ++i) {
-                invoke_system<SystemType>(cmd, entities[i], local_dt, component_getters(i)...);
+                invoke_system_with_res<SystemType>(cmd, entities[i], local_dt, res_tuple, component_getters(i)...);
               }
             }
             else {
               LOOP_IVDEP
               for (uint32_t i = 0; i < count; ++i) {
-                invoke_system<SystemType>(cmd, entities[i], local_dt, component_getters(i)...);
+                invoke_system_with_res<SystemType>(cmd, entities[i], local_dt, res_tuple, component_getters(i)...);
               }
             }
           }, next_getters);

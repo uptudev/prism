@@ -2,6 +2,8 @@ module;
 #include "EASTL/array.h"
 #include "EASTL/tuple.h"
 #include "EASTL/vector.h"
+#include "EASTL/utility.h"
+
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -21,9 +23,18 @@ import entities;
 import generics;
 import thread_pool;
 export import commands;
+export import events;
 export import view;
 
 export namespace ecs {
+
+inline a_usize g_next_resource_id{0};
+
+template <typename T>
+usize resource_slot_index() noexcept {
+  static const usize idx = g_next_resource_id.fetch_add(1, mem_rlx);
+  return idx;
+}
 
 template <typename... Archetypes>
 class World;
@@ -56,6 +67,13 @@ public:
   World(const World&) = delete;
   World& operator=(const World&) = delete;
 
+  ~World() {
+    for (auto& slot : resources_) {
+      if (slot.ptr) slot.destroy(slot.ptr);
+    }
+  }
+
+
   /** Immediately spawns an entity into the archetype matching `EntityType::Components`. */
   template <typename EntityType, typename... Cs>
   [[nodiscard]] Entity spawn(Cs&&... components);
@@ -76,22 +94,25 @@ public:
   /** Applies all queued worker `bind_ref` buckets on the calling thread and clears them. */
   void flush_bind_refs();
 
-  /** Flushes pending deferred destroys, spawns, and reference bindings in order. */
+  /** Swaps all registered `EventQueue<T>` double-buffers for the next frame */
+  void flush_events();
+
+  /** Flushes pending deferred destroys, spawns, reference bindings, and events in order. */
   void flush() {
     flush_destroy();
     flush_spawn();
     flush_bind_refs();
+    flush_events();
   }
 
   /** Returns a `Commands` buffer targeting the calling thread's deferred buckets. */
   [[nodiscard]] Commands commands() noexcept {
-    if (!core::tls_local_queue) [[unlikely]] {
-      return Commands{nullptr, nullptr, nullptr, &table_};
-    }
-    const usize idx = core::tls_worker_index;
-    assert(idx < worker_count_);
-    auto& b = buckets_[idx];
-    return Commands{&b.spawn, &b.destroy, &b.bind_refs, &table_};
+    return Commands {
+      EventWriter<SpawnEvent>{&spawn_events_.local_buffer()},
+      EventWriter<DestroyEvent>{&destroy_events_.local_buffer()},
+      EventWriter<BindRefEvent>{&bind_ref_events_.local_buffer()},
+      &table_
+    };
   }
 
   /** Returns a query view over every archetype containing all of `QueryCs...`. */
@@ -129,15 +150,57 @@ public:
   constexpr EntityRegistry& entity_registry() noexcept { return ent_registry_; }
   constexpr usize get_archetype_count() const noexcept { return sizeof...(Archetypes); }
 
+  /** Inserts or replaces singleton resource `T` on the world in O(1). */
+  template <typename T, typename... Args>
+  T& insert_resource(Args&&... args) {
+    using RawT = std::remove_cvref_t<T>;
+    const usize idx = resource_slot_index<RawT>();
+    if (idx >= resources_.size()) [[unlikely]] {
+      resources_.resize(idx + 1);
+    }
+    ResourceSlot& slot = resources_[idx];
+    if (slot.ptr) slot.destroy(slot.ptr);
+    slot.ptr = new RawT(std::forward<Args>(args)...);
+    slot.destroy = +[](void* p) { delete static_cast<RawT*>(p); };
+    return *static_cast<RawT*>(slot.ptr);
+  }
+
+  /** Returns true if singleton resource `T` exists on the world. */
+  template <typename T>
+  [[nodiscard]] bool has_resource() const noexcept {
+    const usize idx = resource_slot_index<std::remove_cvref_t<T>>();
+    return idx < resources_.size() && resources_[idx].ptr != nullptr;
+  }
+
+  /** Fetches singleton resource `T&` in O(1) (default-constructing it on first access if `T` is default-constructible). */
+  template <typename T>
+  [[nodiscard]] T& resource();
+
+  /** Fetches or initializes the double-buffered `EventQueue<T>` and registers it for frame-boundary swapping */
+  template <typename T>
+  [[nodiscard]] EventQueue<T>& event_queue() {
+    using QueueT = EventQueue<std::remove_cvref_t<T>>;  // no ur a QueueT
+    if (!has_resource<QueueT>()) [[unlikely]] {
+      QueueT& q = insert_resource<QueueT>(worker_count_);
+      event_flushers_.push_back(EventFlusher{&q, +[](void* p) {
+        static_cast<QueueT*>(p)->swap_buffers();
+      }});
+      return q;
+    }
+    return resource<QueueT>();
+  }
+
   usize deleted_{0};
   usize spawned_{0};
 
 private:
   struct WorkerBuckets {
-    SpawnBucket spawn;
-    DestroyBucket destroy;
-    BindRefBucket bind_refs;
     CollisionBucket collisions;
+  };
+
+  struct ResourceSlot {
+    void* ptr = nullptr;
+    void (*destroy)(void*) = nullptr;
   };
 
   template <typename TargetSig>
@@ -174,6 +237,11 @@ private:
     Entity entity;
   };
 
+  struct EventFlusher {
+    void* queue;
+    void (*swap)(void*);
+  };
+
   eastl::tuple<Archetypes...> archetypes_;
   EntityRegistry ent_registry_;
   BackRefTable<WorldTable> back_refs_;
@@ -182,15 +250,22 @@ private:
   usize worker_count_ = 0;
   std::unique_ptr<WorkerBuckets[]> buckets_;
   eastl::vector<PendingDestroy> destroy_buffer_;
+  eastl::vector<ResourceSlot> resources_;
+  eastl::vector<EventFlusher> event_flushers_;
+  EventQueue<SpawnEvent> spawn_events_;
+  EventQueue<DestroyEvent> destroy_events_;
+  EventQueue<BindRefEvent> bind_ref_events_;
 };
 
 // --- World Implementation ---
 
 template <typename... Archetypes>
-World<Archetypes...>::World() noexcept {
-  const usize threads = core::ThreadPool::init().thread_count();
-  worker_count_ = threads > 0 ? threads : 1;
-  buckets_ = std::make_unique<WorkerBuckets[]>(worker_count_);
+World<Archetypes...>::World() noexcept
+  : worker_count_(core::ThreadPool::init().thread_count() > 0 ? core::ThreadPool::init().thread_count() : 1),
+    buckets_(std::make_unique<WorkerBuckets[]>(worker_count_)),
+    spawn_events_(worker_count_),
+    destroy_events_(worker_count_),
+    bind_ref_events_(worker_count_) {
   sync_table();
 }
 
@@ -200,8 +275,14 @@ World<Archetypes...>::World(World&& other) noexcept
   ent_registry_(std::move(other.ent_registry_)),
   back_refs_(std::move(other.back_refs_)),
   worker_count_(other.worker_count_),
-  buckets_(std::move(other.buckets_)) {
+  buckets_(std::move(other.buckets_)),
+  resources_(std::move(other.resources_)),
+  event_flushers_(std::move(other.event_flushers_)),
+  spawn_events_(std::move(other.spawn_events_)),
+  destroy_events_(std::move(other.destroy_events_)),
+  bind_ref_events_(std::move(other.bind_ref_events_)) {
   other.worker_count_ = 0;
+  other.resources_.clear();
   sync_table();
 }
 
@@ -213,10 +294,40 @@ World<Archetypes...>& World<Archetypes...>::operator=(World&& other) noexcept {
     back_refs_ = std::move(other.back_refs_);
     worker_count_ = other.worker_count_;
     buckets_ = std::move(other.buckets_);
+    for (auto& slot : resources_) {
+      if (slot.ptr) slot.destroy(slot.ptr);
+    }
+    resources_ = std::move(other.resources_);
+    event_flushers_ = std::move(other.event_flushers_);
+    spawn_events_ = std::move(other.spawn_events_);
+    destroy_events_ = std::move(other.destroy_events_);
+    bind_ref_events_ = std::move(other.bind_ref_events_);
     other.worker_count_ = 0;
+    other.resources_.clear();
     sync_table();
   }
   return *this;
+}
+
+template <typename... Archetypes>
+template <typename T>
+T& World<Archetypes...>::resource() {
+  using RawT = std::remove_cvref_t<T>;
+  const usize idx = resource_slot_index<RawT>();
+  if (idx >= resources_.size()) [[unlikely]] {
+    resources_.resize(idx + 1);
+  }
+  ResourceSlot& slot = resources_[idx];
+  if (!slot.ptr) [[unlikely]] {
+    if constexpr (std::is_default_constructible_v<RawT>) {
+      slot.ptr = new RawT();
+      slot.destroy = +[](void* p) { delete static_cast<RawT*>(p); };
+    } else {
+      assert(("Requested non-default-constructible resource was not inserted into World.", false));
+      EA_UNREACHABLE();
+    }
+  }
+  return *static_cast<RawT*>(slot.ptr);
 }
 
 template <typename... Archetypes>
@@ -304,28 +415,22 @@ template <typename... Archetypes>
 void World<Archetypes...>::flush_destroy() {
   destroy_buffer_.clear();
 
-  for (usize i = 0; i < worker_count_; ++i) {
-    auto& bucket = buckets_[i].destroy;
-    if (bucket.entities.empty()) continue;
+  destroy_events_.for_each_pending([&](const DestroyEvent& ev) {
+    const EntityLocation* loc = ent_registry_.get_location(ev.entity);
+    if (!loc) [[unlikely]] return;
 
-    for (Entity e : bucket.entities) {
-      const EntityLocation* loc = ent_registry_.get_location(e);
-      if (!loc) [[unlikely]] continue; // Already dead or duplicate destroy in same frame
+    const uint32_t arch_idx = loc->archetype_index;
+    const uint32_t row = loc->row;
 
-      const uint32_t arch_idx = loc->archetype_index;
-      const uint32_t row = loc->row;
-
-      back_refs_.invalidate_all(e, table_);
-      ent_registry_.free(e);
-      destroy_buffer_.push_back(PendingDestroy{arch_idx, row, e});
-      ++deleted_;
-    }
-    bucket.entities.clear();
-  }
+    back_refs_.invalidate_all(ev.entity, table_);
+    ent_registry_.free(ev.entity);
+    destroy_buffer_.push_back(PendingDestroy{arch_idx, row, ev.entity});
+    ++deleted_;
+  });
+  destroy_events_.clear_write_buffers();
 
   if (destroy_buffer_.empty()) return;
 
-  // Sort by archetype ascending, row descending so swap-and-pop never invalidates earlier rows
   std::sort(destroy_buffer_.begin(), destroy_buffer_.end(), [](const PendingDestroy& a, const PendingDestroy& b) {
     if (a.arch_idx != b.arch_idx) return a.arch_idx < b.arch_idx;
     return a.row > b.row;
@@ -345,25 +450,13 @@ void World<Archetypes...>::flush_spawn() {
   eastl::array<usize, kNumArchetypes> spawn_counts{};
   bool any_spawns = false;
 
-  for (usize i = 0; i < worker_count_; ++i) {
-    auto& bucket = buckets_[i].spawn;
-    if (bucket.empty()) continue;
+  spawn_events_.for_each_pending([&](const SpawnEvent& ev) {
+    spawn_counts[ev.arch_idx]++;
     any_spawns = true;
-
-    const std::byte* base = bucket.byte_data();
-    usize cursor = 0;
-    const usize end = bucket.byte_size();
-    while (cursor < end) {
-      SpawnRecordHeader header;
-      std::memcpy(&header, base + cursor, sizeof(SpawnRecordHeader));
-      spawn_counts[header.arch_idx]++;
-      cursor = header.next_offset;
-    }
-  }
+  });
 
   if (!any_spawns) return;
 
-  // Pre-reserve target archetype columns once per frame before replaying
   [&]<usize... Is>(std::index_sequence<Is...>) {
     auto reserve_arch = [&]<usize I>() {
       if (spawn_counts[I] > 0) {
@@ -374,37 +467,28 @@ void World<Archetypes...>::flush_spawn() {
     (reserve_arch.template operator()<Is>(), ...);
   }(std::make_index_sequence<kNumArchetypes>());
 
-  for (usize i = 0; i < worker_count_; ++i) {
-    auto& bucket = buckets_[i].spawn;
-    if (bucket.empty()) continue;
-
-    const std::byte* base = bucket.byte_data();
-    usize cursor = 0;
-    const usize end = bucket.byte_size();
-
-    while (cursor < end) {
-      SpawnRecordHeader header;
-      std::memcpy(&header, base + cursor, sizeof(SpawnRecordHeader));
-
-      header.replay(table_, header.arch_idx, base + header.payload_offset);
-      ++spawned_;
-      cursor = header.next_offset;
-    }
-    bucket.clear();
-  }
+  spawn_events_.for_each_pending([&](SpawnEvent& ev) {
+    ev.replay(table_, ev.arch_idx, ev.data());
+    ev.cleanup();
+    ++spawned_;
+  });
+  spawn_events_.clear_write_buffers();
 }
 
 template <typename... Archetypes>
 void World<Archetypes...>::flush_bind_refs() {
-  for (usize i = 0; i < worker_count_; ++i) {
-    auto& bucket = buckets_[i].bind_refs;
-    if (bucket.records.empty()) continue;
-    for (const BindRefRecord& rec : bucket.records) {
-      if (ent_registry_.get_location(rec.owner) && ent_registry_.get_location(rec.target)) {
-        back_refs_.insert(rec.target, BackRef{rec.owner, rec.clear});
-      }
+  bind_ref_events_.for_each_pending([&](const BindRefEvent& rec) {
+    if (ent_registry_.get_location(rec.owner) && ent_registry_.get_location(rec.target)) {
+      back_refs_.insert(rec.target, BackRef{rec.owner, rec.clear});
     }
-    bucket.records.clear();
+  });
+  bind_ref_events_.clear_write_buffers();
+}
+
+template <typename... Archetypes>
+void World<Archetypes...>::flush_events() {
+  for (const auto& flusher : event_flushers_) {
+    flusher.swap(flusher.queue);
   }
 }
 

@@ -9,6 +9,8 @@ module;
 #define FILTER(...) using Filter = gen::List<__VA_ARGS__>;
 #define READS(...) using Reads = gen::List<__VA_ARGS__>;
 #define WRITES(...) using Writes = gen::List<__VA_ARGS__>;
+#define READS_EVENT(...) using ReadsEvents = gen::List<__VA_ARGS__>;
+#define WRITES_EVENT(...) using WritesEvents = gen::List<__VA_ARGS__>;
 
 /**
  * Stateless ECS systems and system-group type lists.
@@ -93,3 +95,5 @@ export namespace ecs::systems {
 #undef FILTER
 #undef READS
 #undef WRITES
+#undef READS_EVENT
+#undef WRITES_EVENT
