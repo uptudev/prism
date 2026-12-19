@@ -254,10 +254,10 @@ detection~~ (components don't change; removed `Changed<...>` from TODO).
 - [x] **Dynamic chunk sizing:** Scale `kTargetChunks` in `View::par_each` based 
 on `pool.thread_count()` rather than a hardcoded constant (`128`), and guard 
 against `jobs` exceeding `kMaxTotalChunks`.
-- [ ] **System dependency / stage graph:** Allow grouping systems into parallelizable 
+- [x] **System dependency / stage graph:** Allow grouping systems into parallelizable 
 stages (read/write component access sets) instead of strictly serializing every 
 system barrier in `Pipeline::run_par`.
-- [ ] **Aggregate reflection > 4 fields:** Extend `AggregateTraits` (or generate 
+- [x] **Aggregate reflection > 4 fields:** Extend `AggregateTraits` (or generate 
 via macro/pack) to support components with 5+ fields.
 - [X] **Eager entity references (`EntityRef` & `BackRefTable`):** Support `EntityRef` 
 component fields with compile-time member-pointer binding (`bind_ref<&Comp::field>`) 

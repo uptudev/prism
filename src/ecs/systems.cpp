@@ -7,6 +7,8 @@ module;
 #define DO(...) EA_FORCE_INLINE static void update(__VA_ARGS__)
 #define WITH(...) using Components = gen::List<__VA_ARGS__>;
 #define FILTER(...) using Filter = gen::List<__VA_ARGS__>;
+#define READS(...) using Reads = gen::List<__VA_ARGS__>;
+#define WRITES(...) using Writes = gen::List<__VA_ARGS__>;
 
 /**
  * Stateless ECS systems and system-group type lists.
@@ -28,6 +30,8 @@ export namespace ecs::systems {
   /** Integrates `Position` by `Velocity * dt` across all movable entities. */
   struct MovementSystem {
     WITH(Position, Velocity)
+    READS(Velocity)
+    WRITES(Position)
     DO(ecs::Ref<Position> pos, ecs::Ref<Velocity> vel, float dt) {
       auto& [x, y, z] = pos;
       auto& [dx, dy, dz] = vel;
@@ -36,30 +40,6 @@ export namespace ecs::systems {
       z += dz * dt;
     }
   };
-
-  // /**
-  //  * Recycles bullets that cross the right boundary (`x > 1.667f`) via deferred
-  //  * destroy + respawn on the active worker's command bucket.
-  //  *
-  //  * WorldType is known at compile time, but not yet, so `world` is auto&.
-  //  * This is eldritch yet the C++ compiler loves it.
-  //  */
-  // struct BulletCleanupSystem {
-  //   WITH(Position, Damage)
-  //   DO(ecs::Commands cmd, ecs::Entity entity, ecs::Ref<Position> pos, Damage&, float) {
-  //     auto& [x, y, z] = pos;
-  //     if (x > 200.0f) {
-  //       cmd.destroy(entity);
-  //       cmd.spawn<Bullet>(
-  //         Position{0.0f, y, z},
-  //         Velocity{1.0f, 1.0f, 0.0f},
-  //         Damage{1},
-  //         BoundingSphere{0.1f},
-  //         NoAccum{}
-  //       );
-  //     }
-  //   }
-  // };
 
   /**
    * Generic asymmetric collision rule: sums incoming `Damage` into `DamageAccum`
@@ -83,6 +63,8 @@ export namespace ecs::systems {
 
     struct OtherApply {
       WITH(Health)
+      READS(DamageAccum)
+      WRITES(Health)
       DO(Health& hp, DamageAccum& accum, float) {
         hp.hp = (hp.hp > accum.hp) ? (hp.hp - accum.hp) : 0;
         accum.hp = 0;
@@ -92,6 +74,7 @@ export namespace ecs::systems {
 
   struct DeathSystem {
     WITH(Health)
+    READS(Health)
     NO_VEC DO(ecs::Commands cmd, ecs::Entity entity, const Health& hp, float) {
       if (hp.hp == 0) [[unlikely]] cmd.destroy(entity);
     }
@@ -108,3 +91,5 @@ export namespace ecs::systems {
 #undef DO
 #undef WITH
 #undef FILTER
+#undef READS
+#undef WRITES

@@ -97,6 +97,27 @@ export namespace ecs {
 
     using RequiredList = typename filter::ConcatLists<DataList, WithList>::type;
 
+  private:
+    template <typename Arch>
+    static constexpr bool kMatchesArch = filter::MatchesQuery<typename Arch::Components, RequiredList, WithoutList>::value;
+
+    template <typename... Cs>
+    static auto make_storage_tuple(auto& arch, gen::List<Cs...>) {
+      return eastl::make_tuple(&arch.template get_row<Cs>()...);
+    }
+
+    template <typename List> struct DataListToStorageTuple;
+    template <typename... Cs> struct DataListToStorageTuple<gen::List<Cs...>> {
+      using type = eastl::tuple<ComponentStorage<Cs>*...>;
+    };
+
+    template <typename SystemType>
+    static void execute_chunk_job(void* raw_payload);
+
+    template <typename Arch, typename Fn>
+    void iterate_archetype(Arch& arch, Fn&& fn);
+
+    WorldType& world_;
   public:
     explicit View(WorldType& w) noexcept : world_(w) {}
 
@@ -115,20 +136,21 @@ export namespace ecs {
     template <typename SystemType>
     void par_each(float dt);
 
-  private:
-    template <typename Arch>
-    static constexpr bool kMatchesArch = filter::MatchesQuery<typename Arch::Components, RequiredList, WithoutList>::value;
+    /** Enqueues this view's chunks onto `local_queue` without waiting, incrementing `pending_jobs`. */
+    template <typename SystemType, typename CtxArena, typename JobArena>
+    void enqueue_par(float dt, core::JobQueue* local_queue, a_usize& pending_jobs, CtxArena& ctx_arena, JobArena& job_arena);
 
-    template <typename... Cs>
-    static auto make_storage_tuple(auto& arch, gen::List<Cs...>) {
-      return eastl::make_tuple(&arch.template get_row<Cs>()...);
+    /** Drains `local_queue` until `pending_jobs` hits zero. */
+    static void wait_jobs(core::JobQueue* local_queue, a_usize& pending_jobs) {
+      core::notify_workers();
+      while (pending_jobs.load(mem_acq) > 0) {
+        if (auto job = core::try_pop_local_job(local_queue)) {
+          job->execute();
+          continue;
+        }
+        core::cpu_pause();
+      }
     }
-
-    template <typename List> struct DataListToStorageTuple;
-    template <typename... Cs> struct DataListToStorageTuple<gen::List<Cs...>> {
-      using type = eastl::tuple<ComponentStorage<Cs>*...>;
-    };
-
 
     struct ArchetypeContext {
       Entity* entities;
@@ -144,13 +166,6 @@ export namespace ecs {
       usize end;
     };
 
-    template <typename SystemType>
-    static void execute_chunk_job(void* raw_payload);
-
-    template <typename Arch, typename Fn>
-    void iterate_archetype(Arch& arch, Fn&& fn);
-
-    WorldType& world_;
   };
 
   // --- View Implementation ---
@@ -209,9 +224,21 @@ export namespace ecs {
   template <typename WorldType, typename... QueryParams>
   template <typename SystemType>
   void View<WorldType, QueryParams...>::par_each(float dt) {
+    a_usize pending_jobs{0};
+    core::JobQueue* local_queue = core::tls_local_queue;
+    eastl::fixed_vector<ArchetypeContext, 64, true> contexts;
+    eastl::fixed_vector<ChunkJob, 512, true> jobs;
+    enqueue_par<SystemType>(dt, local_queue, pending_jobs, contexts, jobs);
+    if (pending_jobs.load(mem_rlx) > 0) wait_jobs(local_queue, pending_jobs);
+  }
+
+  template <typename WorldType, typename... QueryParams>
+  template <typename SystemType, typename CtxArena, typename JobArena>
+  void View<WorldType, QueryParams...>::enqueue_par(
+    float dt, core::JobQueue* local_queue, a_usize& pending_jobs, CtxArena& contexts, JobArena& jobs
+  ) {
     constexpr usize kMaxTotalChunks = 512;
     constexpr usize kMinChunkSize = 64;
-    constexpr usize kTotalArchetypes = std::tuple_size_v<decltype(world_.archetypes_)>;
 
     usize total_matching_entities = 0;
     usize matching_archetypes = 0;
@@ -238,12 +265,7 @@ export namespace ecs {
     const usize raw_chunk = std::max({ kMinChunkSize, by_workers, by_cap });
     const usize chunk_size = align_up(raw_chunk, 16);
 
-    a_usize pending_jobs{0};
-    core::JobQueue* local_queue = core::tls_local_queue;
-
-    eastl::fixed_vector<ArchetypeContext, 64, true> contexts;
-    contexts.reserve(kTotalArchetypes);
-    eastl::fixed_vector<ChunkJob, kMaxTotalChunks, true> jobs;
+    const usize job_begin = jobs.size();
 
     auto build_chunks = [&](auto& arch) {
       if constexpr (kMatchesArch<std::decay_t<decltype(arch)>>) {
@@ -270,25 +292,16 @@ export namespace ecs {
       (build_chunks(archs), ...);
     }, world_.archetypes_);
 
-    if (jobs.empty()) return;
+    const usize added = jobs.size() - job_begin;
+    if (added == 0) return;
 
-    pending_jobs.store(jobs.size(), mem_rlx);
+    pending_jobs.fetch_add(added, mem_rlx);
 
-    for (auto& job_data : jobs) {
-      core::Job job(execute_chunk_job<SystemType>, &job_data);
+    for (usize ji = job_begin; ji < jobs.size(); ++ji) {
+      core::Job job(execute_chunk_job<SystemType>, &jobs[ji]);
       if (!core::try_push_local_job(local_queue, job)) [[unlikely]] {
-        execute_chunk_job<SystemType>(&job_data);
+        execute_chunk_job<SystemType>(&jobs[ji]);
       }
-    }
-
-    core::notify_workers();
-
-    while (pending_jobs.load(mem_acq) > 0) {
-      if (auto job = core::try_pop_local_job(local_queue)) {
-        job->execute();
-        continue;
-      }
-      core::cpu_pause();
     }
   }
 
