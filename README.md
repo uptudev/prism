@@ -20,10 +20,10 @@ ___
 **Prism** is a C++20 archetype-based Entity Component System game framework built 
 for data-oriented simulation. It lets you write gameplay data and logic using plain 
 C++ structs while automatically storing everything in contiguous, SIMD-friendly 
-Structure-of-Arrays (SoA) tables and parallelizing iteration across a work-stealing 
-thread pool.
+Structure-of-Arrays (SoA) tables, scheduling non-conflicting systems into parallel 
+stages, and running across a Chase-Lev work-stealing thread pool.
 
-> **Status:** Early engine/ECS foundation — no renderer, windowing, or asset pipeline wired up yet.
+> **Status:** Early engine/ECS foundation — ECS core, spatial broadphase, events, resources, and fixed-timestep PRNG complete; asset streaming, rendering, and audio next.
 
 
 ## Contents
@@ -35,8 +35,9 @@ thread pool.
   - [3. Build a World & Step the Simulation](#3-build-a-world--step-the-simulation)
 - [Under the Hood](#under-the-hood)
   - [Compile-Time Aggregate Reflection (`generics`, `archetypes`)](#compile-time-aggregate-reflection-generics-archetypes)
-  - [Zero-Copy SIMD Views (`view`, `pipelines`)](#zero-copy-simd-views-view-pipelines)
-  - [Lock-Free Commands & Eager Back-References (`commands`, `refs`, `world`)](#lock-free-commands--eager-back-references-commands-refs-world)
+  - [Stage Graph & Zero-Copy SIMD Views (`view`, `pipelines`)](#stage-graph--zero-copy-simd-views-view-pipelines)
+  - [Events, Commands & Eager References (`events`, `commands`, `refs`, `world`)](#events-commands--eager-references-events-commands-refs-world)
+  - [Parallel Spatial Broadphase (`collisions`)](#parallel-spatial-broadphase-collisions)
 - [Building](#building)
 - [Project Layout](#project-layout)
 - [Roadmap / TODOs](#roadmap--todos)
@@ -48,37 +49,29 @@ thread pool.
 
 ## Overview
 
-In Prism, entities, components, and systems are defined without macros, base classes, 
-or runtime registration; users of the Rust library [Bevy](https://bevy.org/) may 
-find some syntax similar, but with a few distinct changes (both for optimization 
-and because C++ is not Rust):
+In Prism, entities, components, and systems are defined without runtime registration 
+or virtual dispatch:
 
-* **Components** are plain aggregate structs (up to 4 fields for now) or empty 
-tag structs. Prism reflects their fields at compile time and splits them into separate 
-per-field vectors for SIMD vectorization purposes. Empty tag components take zero 
-bytes of storage.
-* **Entities** are lightweight numeric handles (`ecs::Entity`) grouped into compile-time 
-archetype tables based on their component signature. They are simply the unique 
-integer ID for a given spawned entity.
-* **Systems** are stateless structs with an `update(...)` method. Queries automatically 
-match every archetype containing the requested components, unpack their fields 
-into register references (`ecs::Ref<T>`), and split work across worker threads. 
-As long as systems only do simple arithmetic on component data, they are fully 
-vectorized into AVX2 instructions. 
-* **Deferred Commands & Safe References** allow worker threads to queue `spawn`, 
-`destroy`, and `bind_ref` operations lock-free during parallel execution, flushing 
-them deterministically at the end of each frame while eagerly clearing `ecs::EntityRef` 
-handles when targets die.
+* **Components & Archetypes:** Plain aggregate structs (up to 32 fields) or 0-byte 
+tag structs grouped into immutable compile-time `Archetype` tables. Prism reflects 
+fields into separate SoA columns for AVX2/SSE/NEON vectorization.
+* **Stateless Systems & Stage Graph:** Systems declare queried components (`WITH`), 
+filters (`With<...>`, `Without<...>`), read/write access sets (`READS`, `WRITES`), 
+and event channels (`READS_EVENT`, `WRITES_EVENT`). `Pipeline::run_par` packs 
+non-conflicting systems into shared parallel stages at compile time.
+* **Resources & Double-Buffered Events:** `World::resource<T>()` provides O(1) 
+singleton storage injected via `ecs::Res<T>` and `ecs::ResMut<T>`. `EventQueue<T>` 
+gives every worker a cache-line-isolated write buffer swapped at `world.flush()`.
+* **Deferred Commands & Eager References:** `ecs::Commands` routes deferred `spawn`, 
+`destroy`, and `bind_ref` operations through `EventQueue`s, flushing in batch 
+while clearing `ecs::EntityRef` fields via `BackRefTable` when targets die.
 
 
 ## Quick Example
 
 ### 1. Define Components & Entity Archetypes
 
-Components are standard C++ aggregates, and entity archetypes declare their component 
-signature via `gen::List`:
-
-```cpp
+``` cpp
 import ecs;
 using namespace gen;
 
@@ -87,9 +80,7 @@ struct Position { float x, y, z; };
 struct Velocity { float dx, dy, dz; };
 struct Health   { unsigned int hp; };
 struct Damage   { unsigned int hp; };
-
-// Zero-field tag component (occupies 0 bytes in archetype tables)
-struct DebugMarker {};
+struct DebugMarker {}; // 0-byte tag component
 
 // Entity archetype definitions
 struct Player { using Components = List<Position, Velocity, Health, DebugMarker>; };
@@ -99,19 +90,19 @@ struct Bullet { using Components = List<Position, Velocity, Damage>; };
 
 ### 2. Write Stateless Systems
 
-Systems declare the components they query via `Components` and define a static 
-`update` function. Multi-field components unpack via structured bindings (`ecs::Ref<T>`), 
-while single-field components bind directly as `T&`. Leading `ecs::Commands` and 
-`ecs::Entity` parameters are injected automatically when present in the signature:
-
-```cpp
+``` cpp
 import ecs;
 using namespace gen;
 
+struct TimeState { float elapsed = 0.0f; };
+struct EntityDiedEvent { ecs::Entity entity; };
+
 struct MovementSystem {
   using Components = List<Position, Velocity>;
+  using Reads      = List<Velocity>;
+  using Writes     = List<Position>;
 
-  static void update(ecs::Ref<Position> pos, ecs::Ref<Velocity> vel, float dt) {
+  static void update(ecs::Ref<Position> pos, ecs::Ref<Velocity> vel, ecs::Res<TimeState>, float dt) {
     auto& [x, y, z] = pos;
     auto& [dx, dy, dz] = vel;
     x += dx * dt;
@@ -120,31 +111,27 @@ struct MovementSystem {
   }
 };
 
-struct BulletCleanupSystem {
-  using Components = List<Position, Damage>;
+struct DeathSystem {
+  static constexpr bool kNoVectorize = true;
+  using Components   = List<Health>;
+  using Reads        = List<Health>;
+  using Writes       = List<>;
+  using WritesEvents = List<EntityDiedEvent>;
 
-  static void update(ecs::Commands cmd, ecs::Entity entity, ecs::Ref<Position> pos, Damage&, float) {
-    auto& [x, y, z] = pos;
-    if (x > 1.667f) {
+  static void update(ecs::Commands cmd, ecs::Entity entity, const Health& hp, ecs::EventWriter<EntityDiedEvent> died, float) {
+    if (hp.hp == 0) [[unlikely]] {
       cmd.destroy(entity);
-      cmd.spawn<Bullet>(
-        Position{0.0f, y, z},
-        Velocity{1.0f, 1.0f, 0.0f},
-        Damage{1}
-      );
+      died.send(EntityDiedEvent{entity});
     }
   }
 };
 
-using PhysicsSystems = List<MovementSystem, BulletCleanupSystem>;
+using PhysicsSystems = List<MovementSystem, DeathSystem>;
 ```
 
 ### 3. Build a World & Step the Simulation
 
-Deduplicate entity archetypes into a `World` type, spawn initial entities, and 
-attach a `Pipeline` to `core::Game`:
-
-```cpp
+``` cpp
 import core;
 import ecs;
 
@@ -154,8 +141,12 @@ using GameWorld = ecs::WorldFromList<
 
 int main() {
   auto game = core::Game<GameWorld>::create()
-    .with_par(ecs::Pipeline::run_par<PhysicsSystems>);
+    .with_seed(42u)
+    .with_fixed([](GameWorld& w, float fixed_dt) {
+      ecs::Pipeline::run_par<PhysicsSystems>(w, fixed_dt);
+    }, 120.0f);
 
+  game.world().insert_resource<TimeState>();
   ecs::Entity player = game.world().spawn<Player>(
     Position{0.0f, 0.0f, 0.0f},
     Velocity{2.0f, -1.0f, 0.0f},
@@ -174,72 +165,93 @@ int main() {
 
 ### Compile-Time Aggregate Reflection (`generics`, `archetypes`)
 * **Arity Probing (`FieldCount<T>`)**: Uses C++20 SFINAE brace-initialization (`T{AnyField{}...}`) 
-to deduce field counts at compile time while guarding against nested aggregate 
-brace-elision via `!std::is_aggregate_v`.
-* **Structured-Binding Dispersion (`AggregateTraits<T, N>`)**: Unpacks fields via 
-`auto& [a, b, c] = v` into `eastl::tie` reference tuples to generate parallel `eastl::vector` 
-columns (`x[0..N]`, `y[0..N]`, `z[0..N]`).
+to deduce field counts while guarding against nested aggregate brace-elision via `!std::is_aggregate_v`.
+* **Structured-Binding Dispersion (`AggregateTraits<T, N>`)**: Unpacks up to 32 fields 
+via structured bindings into `eastl::tie` reference tuples to generate parallel `eastl::vector` columns.
 * **Zero-Byte Tags**: 0-field structs specialize to `ComponentStorage<T, true>` 
 and inherit privately inside `ArchetypeStorage` via Empty Base Optimization (EBO).
 
-### Zero-Copy SIMD Views (`view`, `pipelines`)
-* **Restricted SIMD Lanes**: `View::par_each` partitions matching archetypes into 
-16-entity-aligned `ChunkJob`s on the Chase-Lev work-stealing `ThreadPool`. `ComponentStorage::with_ptrs` 
-extracts `__restrict`-qualified column pointers into `LOOP_IVDEP` loops for auto-vectorization.
-* **On-the-Fly Register Views (`ecs::Ref<T>`)**: `make_ref` binds `eastl::tie(ptrs[i]...)` 
-in registers with zero AoS marshalling or heap allocation.
+### Stage Graph & Zero-Copy SIMD Views (`view`, `pipelines`)
+* **Compile-Time Conflict Packing**: `Pipeline::BuildStages` inspects component, 
+resource (`Res`/`ResMut`), and event (`ReadsEvents`/`WritesEvents`) access sets to 
+merge non-conflicting systems into shared worker barriers.
+* **Restricted SIMD Lanes**: `View::par_each` scales chunk counts to worker count 
+and unpacks `__restrict`-qualified column pointers into `LOOP_IVDEP` loops via 
+register-bound `ecs::Ref<T>` views.
 
-### Lock-Free Commands & Eager Back-References (`commands`, `refs`, `world`)
-* **Per-Worker Command Buckets**: Worker threads record deferred `spawn`, `destroy`, 
-and `bind_ref` records into 64-byte cache-line-aligned thread-local buckets without 
-locks, replaying them deterministically during `world.flush()`.
-* **Member-Pointer Reflection (`EntityRef`)**: `cmd.bind_ref<&Homing::target>(owner, target)` 
-resolves the field's SoA column index at compile time and registers a type-erased 
-clearer in `BackRefTable` so references are automatically zeroed when `target` 
-is destroyed.
+### Events, Commands & Eager References (`events`, `commands`, `refs`, `world`)
+* **Double-Buffered Event Bus (`EventQueue<T>`)**: Per-worker `EventWriter<T>` 
+buffers avoid lock contention and swap into a contiguous `EventReader<T>` span on `world.flush()`.
+* **Batch Command Flush & `EntityRef`**: `Commands` emits `SpawnEvent`, `DestroyEvent`, 
+and `BindRefEvent` records; `world.flush()` pre-reserves spawns, sorts destroys 
+descending per archetype, and invalidates incoming `EntityRef`s via `BackRefTable`.
+
+### Parallel Spatial Broadphase (`collisions`)
+* **Morton-Hashed Spatial Grid**: `SpatialGrid` scans bounding radii via SIMD, 
+bins proxies into a flat L2-resident counting-sort grid, and runs an 8-octant / 
+14-halfspace AVX2/SSE2/NEON query with archetype interaction bitmasks.
 
 ## Building
 
-Requires a C++20 compiler with named-module support (MSVC / Visual Studio 2022+ 
-recommended on Windows) and CMake.
+Requires CMake and a C++20 compiler with named-module support at minimum.
 
-```powershell
-# Configure and build in Release mode (required for AVX2 auto-vectorization and inlining)
-cmake -B build -G "Visual Studio 17 2022"
-cmake --build build --config Release
+### Windows
 
-# Run the 1M-entity ECS stress test
+Both Clang and MSVC (Visual Studio 17 2022) should work fine for Windows builds.
+
+``` powershell
+# Configure and build
+cmake -B build -S .
+cmake --build build
+
+# Run the simulation & collision stress test
 .\build\Release\prism.exe
+```
+
+### Linux/BSD
+
+Either GCC or Clang will work fine for UNIX-like builds.
+
+``` sh
+# Configure and build
+cmake -B build -S .
+cmake --build build
+
+# Run the simulation & collision stress test
+./build/Release/prism
 ```
 
 ## Project Layout
 
-```text
+``` text
 src/
-├── main.cc                  # 1M-entity simulation & flush stress test
+├── main.cc                  # Simulation & spatial broadphase stress test
 ├── allocator.cc             # Global snmalloc overrides for EASTL / C++ runtime
 ├── core/
 │   ├── mod.cpp              # Core module aggregator
 │   ├── aliases.cpp          # Primitive type & atomic/memory-order aliases
-│   ├── clock.cpp / .cc      # FrameTimer & hybrid sleep/spin FramePacer
+│   ├── clock.cpp / .cc      # FrameTimer, hybrid sleep/spin FramePacer, & fixed-dt accumulator
 │   ├── game.cpp / .cc       # Game<WorldType> loop & GameRunner sync barriers
 │   ├── macros.hpp           # Cross-compiler force-inline & loop vectorization macros
+│   ├── rng.cpp              # SplitMix64 + xoshiro256** per-worker PRNG pool
 │   └── thread_pool.cpp/.cc  # Chase-Lev work-stealing deque & ThreadPool
 ├── debug/
 │   ├── mod.cpp              # Debug module aggregator
 │   └── logger.cpp / .cc     # Allocation-free ANSI stderr logger
 └── ecs/
     ├── mod.cpp              # ECS module aggregator
-    ├── generics.cpp         # Compile-time type lists & aggregate field reflection
+    ├── generics.cpp         # Compile-time type lists & 32-field aggregate reflection
     ├── entities.cpp / .cc   # Entity IDs & intrusive free-list EntityRegistry
-    ├── archetypes.cpp       # SoA ComponentStorage<T> & Archetype<Cs...>
-    ├── components.cpp       # Example component structs & entity archetypes
+    ├── archetypes.cpp       # SoA ComponentStorage & Archetype<Cs...>
+    ├── components.cpp       # Component structs & entity archetypes
     ├── refs.cpp             # EntityRef handles & open-addressed BackRefTable
-    ├── commands.cpp         # Per-worker deferred spawn/destroy/bind_ref buckets
-    ├── view.cpp             # Synchronous & parallel archetype query views
-    ├── world.cpp            # World<Archetypes...>, registry, & flush routines
-    ├── pipelines.cpp        # Static Pipeline::run_par / run_sync unroller
-    └── system.cpp           # MovementSystem, BulletCleanupSystem, PhysicsSystems
+    ├── events.cpp           # Lock-free per-worker double-buffered EventQueue
+    ├── commands.cpp         # Event-backed Commands & WorldTable dispatch
+    ├── view.cpp             # Filtered synchronous & parallel archetype query views
+    ├── world.cpp            # World<Archetypes...>, resources, & batch flush routines
+    ├── pipelines.cpp        # Compile-time stage graph & Pipeline unroller
+    ├── collisions.cpp / .cc # Parallel Morton spatial hash grid & CollisionPipeline
+    └── system.cpp           # Physics, collision rules, & cleanup systems
 ```
 
 ## Roadmap / TODOs
