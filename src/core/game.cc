@@ -19,11 +19,24 @@ namespace core {
     GameRunnerImpl() = default;
     ~GameRunnerImpl() override = default;
 
-    void step_frame(void* world_ctx, Callback par, Callback sync) override {
+    void step_frame(void* world_ctx, Callback fixed, float fixed_dt, FlushCallback flush, Callback par, Callback sync) override {
       float dt = pacer_.begin_frame();
-      frame_complete_.store(false, mem_rel);
+
+      if (fixed) {
+        while (pacer_.pop_fixed_step(fixed_dt)) {
+          frame_complete_.store(false, mem_rel);
+          pool_.run([this, world_ctx, fixed, fixed_dt]() {
+            fixed(world_ctx, fixed_dt);
+            frame_complete_.store(true, mem_rel);
+            frame_complete_.notify_one();
+          });
+          frame_complete_.wait(false, mem_acq);
+          if (flush) flush(world_ctx);
+        }
+      }
 
       if (par) {
+        frame_complete_.store(false, mem_rel);
         pool_.run([this, world_ctx, par, dt]() {
           par(world_ctx, dt);
           frame_complete_.store(true, mem_rel);
@@ -33,9 +46,9 @@ namespace core {
       }
 
       if (sync) sync(world_ctx, dt);
+      if (flush) flush(world_ctx);
       pacer_.end_frame();
     }
-
     usize thread_count() const override { return pool_.thread_count(); }
     FrameStats stats() const override { return pacer_.stats(); }
   };

@@ -9,7 +9,7 @@
 <div align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/uptudev/prism?style=flat-square" alt="License" /></a>
   <a href="https://cppreference.com/cpp/20"><img src="https://img.shields.io/badge/Standard-C%2B%2B20-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++20 Standard" /></a>
-  <a href="#roadmap--todos"><img src="https://img.shields.io/badge/status-ECS_mostly_done-purple?style=flat-square" alt="Status" /></a>
+  <a href="#roadmap--todos"><img src="https://img.shields.io/badge/status-ECS_core_done-purple?style=flat-square" alt="Status" /></a>
   <a href="#roadmap"><img src="https://img.shields.io/github/repo-size/uptudev/prism?style=flat-square&color=f92672" alt="Repository size" /></a>
   <a href="https://github.com/uptudev/prism/tree/main"><img
 src="https://img.shields.io/endpoint?url=https://tokei.kojix2.net/badge/github/uptudev/prism/lines&style=flat-square" alt="Lines of code" /></a>
@@ -272,7 +272,7 @@ ring buffers flushed at frame boundaries (`CollisionEvent`, `DamageEvent`, `Spaw
 to decouple systems.
 - [ ] **Handle-based asset manager:** Generational handle pool (`AssetHandle<Mesh>`, 
 `AssetHandle<Texture>`) with background streaming jobs dispatched onto `ThreadPool`.
-- [ ] **Deterministic PRNG & fixed-timestep accumulator:** Split `FramePacer` into 
+- [x] **Deterministic PRNG & fixed-timestep accumulator:** Split `FramePacer` into 
 a fixed-dt simulation step (e.g., `120 Hz`) and variable-dt render interpolation 
 (`alpha`), paired with per-worker `xoshiro256**` RNG streams.
 

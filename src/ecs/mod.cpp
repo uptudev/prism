@@ -5,6 +5,7 @@ export import collisions;
 export import commands;
 export import components;
 export import entities;
+export import events;
 export import generics;
 export import pipelines;
 export import refs;

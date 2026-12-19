@@ -29,6 +29,9 @@ export namespace core {
     float work_ms = 0.0f;
     float total_ms = 0.0f;
     float fps = 0.0f;
+    float fixed_dt = 1.0f / 120.0f;
+    float alpha = 0.0f;
+    uint32_t fixed_steps = 0;
   };
 
   /**
@@ -73,6 +76,11 @@ export namespace core {
      * to absorb OS scheduler wake jitter.
      */
     virtual void end_frame() = 0;
+
+    /**
+     * Drains the timestep accumulator, counting the number of fixed steps passed
+     */
+    virtual bool pop_fixed_step(float fixed_dt, uint32_t max_steps = 8) = 0;
 
     virtual FrameStats stats() const = 0;
   };

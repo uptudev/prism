@@ -75,11 +75,16 @@ export namespace ecs::systems {
   };
 
   struct DeathSystem {
+    struct DeathEvent { ecs::Entity entity; };
     WITH(Health)
     READS(Health)
     WRITES()
-    NO_VEC DO(ecs::Commands cmd, ecs::Entity entity, const Health& hp, float) {
-      if (hp.hp == 0) [[unlikely]] cmd.destroy(entity);
+    WRITES_EVENT(DeathEvent)
+    NO_VEC DO(ecs::Commands cmd, ecs::Entity entity, const Health& hp, ecs::EventWriter<DeathEvent> died, float) {
+      if (hp.hp == 0) [[unlikely]] {
+        cmd.destroy(entity);
+        died.send(DeathEvent{ entity });
+      }
     }
   };
 

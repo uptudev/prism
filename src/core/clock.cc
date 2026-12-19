@@ -43,6 +43,7 @@ namespace core {
   class FramePacerImpl final : public FramePacer {
     Clock::duration target_frame_time_;
     float max_dt_;
+    float accumulator_ = 0.0f;
     Clock::time_point last_frame_time_;
     Clock::time_point next_frame_time_;
     bool first_frame_ = true;
@@ -68,8 +69,10 @@ namespace core {
 
       stats_.total_ms = dt * 1000.0f;
       stats_.fps = (dt > 0.0f) ? (1.0f / dt) : 0.0f;
+      stats_.fixed_steps = 0;
 
       dt = std::min(dt, max_dt_);
+      accumulator_ += dt;
       next_frame_time_ += target_frame_time_;
       return dt;
     }
@@ -92,6 +95,21 @@ namespace core {
       }
     }
 
+    bool pop_fixed_step(float fixed_dt, uint32_t max_steps) override {
+        stats_.fixed_dt = fixed_dt;
+        if (accumulator_ >= fixed_dt && stats_.fixed_steps < max_steps) {
+          accumulator_ -= fixed_dt;
+          ++stats_.fixed_steps;
+          return true;
+        }
+        if (stats_.fixed_steps >= max_steps) {
+          // Spiral-of-death guard: discard excess backlog
+          accumulator_ = 0.0f;
+        }
+        stats_.alpha = (fixed_dt > 0.0f) ? (accumulator_ / fixed_dt) : 0.0f;
+        return false;
+    }
+
     FrameStats stats() const override {
       return stats_;
     }
@@ -106,5 +124,6 @@ namespace core {
     static FramePacerImpl instance(target_fps, max_dt);
     return instance;
   }
+
 
 } // namespace core

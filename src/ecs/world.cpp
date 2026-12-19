@@ -7,9 +7,11 @@ module;
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <type_traits>
 #include <utility>
 
@@ -22,6 +24,7 @@ import archetypes;
 import entities;
 import generics;
 import thread_pool;
+import rng;
 export import commands;
 export import events;
 export import view;
@@ -176,18 +179,26 @@ public:
   template <typename T>
   [[nodiscard]] T& resource();
 
+  /** Fetches the RNG pool */
+  [[nodiscard]] core::Rng& rng() { return resource<core::WorkerRngPool>().local(); }
+
   /** Fetches or initializes the double-buffered `EventQueue<T>` and registers it for frame-boundary swapping */
   template <typename T>
   [[nodiscard]] EventQueue<T>& event_queue() {
     using QueueT = EventQueue<std::remove_cvref_t<T>>;  // no ur a QueueT
-    if (!has_resource<QueueT>()) [[unlikely]] {
-      QueueT& q = insert_resource<QueueT>(worker_count_);
-      event_flushers_.push_back(EventFlusher{&q, +[](void* p) {
-        static_cast<QueueT*>(p)->swap_buffers();
-      }});
-      return q;
+    const usize idx = resource_slot_index<QueueT>();
+    if (idx < resources_.size() && resources_[idx].ptr != nullptr) [[likely]] {
+      return *static_cast<QueueT*>(resources_[idx].ptr);
     }
-    return resource<QueueT>();
+    std::scoped_lock lock(resource_mutex_);
+    if (idx < resources_.size() && resources_[idx].ptr != nullptr) {
+      return *static_cast<QueueT*>(resources_[idx].ptr);
+    }
+    QueueT& q = insert_resource<QueueT>(worker_count_);
+    event_flushers_.push_back(EventFlusher{&q, +[](void* p) {
+      static_cast<QueueT*>(p)->swap_buffers();
+    }});
+    return q;
   }
 
   usize deleted_{0};
@@ -255,6 +266,7 @@ private:
   EventQueue<SpawnEvent> spawn_events_;
   EventQueue<DestroyEvent> destroy_events_;
   EventQueue<BindRefEvent> bind_ref_events_;
+  mutable std::mutex resource_mutex_;
 };
 
 // --- World Implementation ---
@@ -324,7 +336,7 @@ T& World<Archetypes...>::resource() {
       slot.destroy = +[](void* p) { delete static_cast<RawT*>(p); };
     } else {
       assert(("Requested non-default-constructible resource was not inserted into World.", false));
-      EA_UNREACHABLE();
+      std::abort();
     }
   }
   return *static_cast<RawT*>(slot.ptr);
