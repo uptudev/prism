@@ -230,6 +230,7 @@ src/
 ├── core/
 │   ├── mod.cpp              # Core module aggregator
 │   ├── aliases.cpp          # Primitive type & atomic/memory-order aliases
+│   ├── assets.cpp           # Stores typed, thread-safe generational pools indexed by handle
 │   ├── clock.cpp / .cc      # FrameTimer, hybrid sleep/spin FramePacer, & fixed-dt accumulator
 │   ├── game.cpp / .cc       # Game<WorldType> loop & GameRunner sync barriers
 │   ├── macros.hpp           # Cross-compiler force-inline & loop vectorization macros
@@ -275,14 +276,14 @@ via macro/pack) to support components with 5+ fields.
 component fields with compile-time member-pointer binding (`bind_ref<&Comp::field>`) 
 and automatic invalidation on target destruction.
 
-### Engine Subsystems & Data Layer
+### ✔ Engine Subsystems & Data Layer
 - [x] **World resources / singletons (`World::resource<T>()`):** Typed global state 
 (`InputState`, `TimeState`, `Camera`, `PhysicsConfig`) injectable into systems 
 via `ecs::Res<T>` and `ecs::ResMut<T>`.
 - [x] **Event / message bus (`EventQueue<T>`):** Double-buffered, lock-free per-worker 
 ring buffers flushed at frame boundaries (`CollisionEvent`, `DamageEvent`, `SpawnSoundEvent`) 
 to decouple systems.
-- [ ] **Handle-based asset manager:** Generational handle pool (`AssetHandle<Mesh>`, 
+- [x] **Handle-based asset manager:** Generational handle pool (`AssetHandle<Mesh>`, 
 `AssetHandle<Texture>`) with background streaming jobs dispatched onto `ThreadPool`.
 - [x] **Deterministic PRNG & fixed-timestep accumulator:** Split `FramePacer` into 
 a fixed-dt simulation step (e.g., `120 Hz`) and variable-dt render interpolation 
