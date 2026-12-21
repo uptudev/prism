@@ -62,7 +62,7 @@ export namespace core {
     virtual ~FramePacer() = default;
 
     /** Returns the process-wide singleton frame pacer instance. */
-    static FramePacer& init(uint32_t target_fps = 128, float max_dt = 0.12f);
+    static FramePacer& init(uint32_t target_fps = 120, float max_dt = 0.12f);
 
     /**
      * Marks the start of a frame and returns delta-time in seconds, clamped to `max_dt`.

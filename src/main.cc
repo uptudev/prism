@@ -1,16 +1,22 @@
 #include <EASTL/tuple.h>
+#include <glm/glm.hpp>
+#include <tracy/Tracy.hpp>
+
 #include <chrono>
+#include <cstring>
 #include <random>
 #include <thread>
-#include <tracy/Tracy.hpp>
 
 import core;
 import debug;
 import ecs;
+import render;
+import platform;
 
 using namespace ecs;
 using namespace ecs::components;
 using namespace gen;
+using namespace platform;
 
 using GameWorld = WorldFromList<ArchetypeBuilder<Player, Enemy, Bullet>::type>::type;
 
@@ -24,79 +30,91 @@ int main() {
   }
 #endif
 
-  static SpatialGrid grid{2.0f};
+  logger.debug("Creating window...");
+  platform::Window window({.title = "Prism", .width = 1280, .height = 720});
+  if (!window.is_valid()) return 1;
+  logger.success("Window created!");
+
+  static ecs::SpatialGrid grid{2.0f};
   auto game = core::Game<GameWorld>::create()
-    .with_par([](GameWorld& w, float dt) {
-      Pipeline::run_par<systems::PrePhysicsSystems>(w, dt);
-      grid.rebuild_and_query<systems::CollisionRules>(w);
-      CollisionPipeline::accumulate<systems::CollisionRules>(w);
+    .with_seed(42u)
+    .with_fixed([](GameWorld& w, float fixed_dt) {
+      ecs::Pipeline::run_par<ecs::systems::PrePhysicsSystems>(w, fixed_dt);
+      grid.rebuild_and_query<ecs::systems::CollisionRules>(w);
+      ecs::CollisionPipeline::accumulate<ecs::systems::CollisionRules>(w);
+
+      // Consume latched edge-triggered inputs at the end of each fixed substep
+      w.resource<platform::InputState>().consume_fixed_step();
+    }, 120.0f)
+    .with_sync([](GameWorld& w, float) {
+      render::submit_world(
+        w.resource<render::GpuDevice>(),
+        w,
+        w.resource<render::CameraData>()
+      );
     });
 
-  std::mt19937 rng{42u};
-  std::uniform_real_distribution<float> pos_xy{0.0f, 200.0f};
-  std::uniform_real_distribution<float> pos_z{0.0f, 100.0f};
-  std::uniform_real_distribution<float> vel_dist{-15.0f, 15.0f};
-
-  // seed 1 player + 1M randomly dispersed enemies/bullets with random velocities
-  auto _player = game.world().spawn<Player>(
-    Position{100.0f, 100.0f, 50.0f},
-    Velocity{2.0f, -1.0f, 0.0f},
-    Health{255},
-    BoundingSphere{0.5f},
-    DamageAccum{0}
+  auto& camera = game.world().insert_resource<render::CameraData>(
+    render::make_camera(
+      glm::vec3(0.0f, 0.0f, -180.0f),// Camera position
+      glm::vec3(0.0f, 0.0f, 0.0f),   // Looking at origin
+      glm::vec3(0.0f, 1.0f, 0.0f),   // World up
+      60.0f,                         // 60-degree vertical FOV
+      1280.0f / 720.0f,              // Window aspect ratio
+      0.1f,                          // Near plane
+      2000.0f                        // Far plane                                                                 make_camera(
+    )
   );
 
-  for (usize i = 0; i < 125000; ++i) {
-    auto _enemy = game.world().spawn<Enemy>(
-      Position{pos_xy(rng), pos_xy(rng), pos_z(rng)},
-      Velocity{vel_dist(rng), vel_dist(rng), vel_dist(rng)},
-      Health{10},
-      BoundingSphere{0.5f},
-      DamageAccum{0}
-    );
-    auto _bullet = game.world().spawn<Bullet>(
-      Position{pos_xy(rng), pos_xy(rng), pos_z(rng)},
-      Velocity{vel_dist(rng), vel_dist(rng), vel_dist(rng)}, Damage{1},
-      BoundingSphere{0.1f},
-      NoAccum {}
-    );
+  // Pre-reserve archetype storage to avoid startup reallocations
+  game.world().get_archetype<ListToArchetype<Enemy::Components>::type>().reserve(187'500);
+  game.world().get_archetype<ListToArchetype<Bullet::Components>::type>().reserve(62'500);
+
+  auto& rng = game.world().rng();
+
+  for (int i = 0; i < 250'000; ++i) {
+    float px = rng.range_f32(-120.0f, 120.0f);
+    float py = rng.range_f32(-70.0f, 70.0f);
+    float pz = rng.range_f32(-70.0f, 70.0f);
+    float vx = rng.range_f32(-4.0f, 4.0f);
+    float vy = rng.range_f32(-4.0f, 4.0f);
+    float vz = rng.range_f32(-4.0f, 4.0f);
+
+    if (i % 4 == 0) {
+      (void)game.world().spawn<Bullet>(
+        Position{px, py, pz},
+        Velocity{vx * 1.5f, vy * 1.5f, vz * 1.5f},
+        Damage{1},
+        BoundingSphere{0.08f},
+        NoAccum{}
+      );
+    } else {
+      (void)game.world().spawn<Enemy>(
+        Position{px, py, pz},
+        Velocity{vx, vy, vz},
+        Health{10'000}, // High HP so spheres stay alive during benchmark
+        BoundingSphere{0.30f},
+        DamageAccum{0}
+      );
+    }
   }
 
-  usize initial_count = game.world().entity_registry().registered();
-  logger.debug("Archetype count: {}", game.world().get_archetype_count())
-    .debug("Child thread count: {}", game.thread_count())
-    .debug("Entity count: {}", initial_count);
-  logger.flush();
 
-  float total_work_ms = 0.0f;
-  float max_work_ms = 0.0f;
+  auto& win_state = game.world().insert_resource<platform::WindowState>();
+  auto& input = game.world().insert_resource<platform::InputState>();
+  auto& gpu_state = game.world().insert_resource<render::GpuDevice>(
+    window,
+    render::GpuConfig {
+      .debug_mode = true,
+      .vsync = false,
+    }
+  );
+  if (!gpu_state.is_valid()) return 1;
 
-  constexpr usize kFrameLimit = 500;
-
-  for (usize frame = 0; frame != kFrameLimit; ++frame) {
+  while (!win_state.should_close) {
+    window.poll_events(win_state, input);
+    if (input.is_frame_key_pressed(platform::Key::Escape)) break;
     game.step();
-
-    // add frame stats to summmarize after runtime
-    auto s = game.stats();
-    total_work_ms += s.work_ms;
-    if (s.work_ms > max_work_ms) max_work_ms = s.work_ms;
-  }
-
-  logger.debug("Destroyed {} entities across {} frames", game.world().deleted_, kFrameLimit)
-    .debug("Spawned {} entities across {} frames", game.world().spawned_, kFrameLimit)
-    .debug("Remaining entities: {}", game.world().entity_registry().registered());
-
-  const float avg_work_time = total_work_ms / static_cast<float>(kFrameLimit);
-  logger.success("Test succeeded!")
-    .debug("Average work frametime: {:.5f} ms", avg_work_time)
-    .debug("Average framerate: {:.2f} FPS", 1000.0f / avg_work_time)
-    .debug("Peak work frametime: {:.5f} ms", max_work_ms)
-    .debug("Lowest framerate: {:.2f} FPS", 1000.0f / max_work_ms);
-  const auto& gs = grid.timing_stats();
-  if (gs.frames > 0) {
-    logger.debug("Avg grid build: {:.5f} ms | Avg grid query: {:.5f} ms",
-                gs.build_ms / static_cast<double>(gs.frames),
-                gs.query_ms / static_cast<double>(gs.frames));
   }
 
   return 0;

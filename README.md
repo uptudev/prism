@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/uptudev/prism?style=flat-square" alt="License" /></a>
   <a href="https://cppreference.com/cpp/20"><img src="https://img.shields.io/badge/Standard-C%2B%2B20-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++20 Standard" /></a>
   <a href="#roadmap--todos"><img src="https://img.shields.io/badge/status-ECS_core_done-purple?style=flat-square" alt="Status" /></a>
-  <a href="#roadmap"><img src="https://img.shields.io/github/repo-size/uptudev/prism?style=flat-square&color=f92672" alt="Repository size" /></a>
+  <a href="#roadmap--todos"><img src="https://img.shields.io/github/repo-size/uptudev/prism?style=flat-square&color=f92672" alt="Repository size" /></a>
   <a href="https://github.com/uptudev/prism/tree/main"><img
 src="https://img.shields.io/endpoint?url=https://tokei.kojix2.net/badge/github/uptudev/prism/lines&style=flat-square" alt="Lines of code" /></a>
 </div>
@@ -98,11 +98,10 @@ struct TimeState { float elapsed = 0.0f; };
 struct EntityDiedEvent { ecs::Entity entity; };
 
 struct MovementSystem {
-  using Components = List<Position, Velocity>;
-  using Reads      = List<Velocity>;
-  using Writes     = List<Position>;
-
-  static void update(ecs::Ref<Position> pos, ecs::Ref<Velocity> vel, ecs::Res<TimeState>, float dt) {
+  WITH(Position, Velocity)
+  READS(Velocity)
+  WRITES(Position)
+  DO(ecs::Ref<Position> pos, ecs::Ref<Velocity> vel, ecs::Res<TimeState>, float dt) {
     auto& [x, y, z] = pos;
     auto& [dx, dy, dz] = vel;
     x += dx * dt;
@@ -112,13 +111,11 @@ struct MovementSystem {
 };
 
 struct DeathSystem {
-  static constexpr bool kNoVectorize = true;
-  using Components   = List<Health>;
-  using Reads        = List<Health>;
-  using Writes       = List<>;
-  using WritesEvents = List<EntityDiedEvent>;
-
-  static void update(ecs::Commands cmd, ecs::Entity entity, const Health& hp, ecs::EventWriter<EntityDiedEvent> died, float) {
+  WITH(Health)
+  READS(Health)
+  WRITES()
+  WRITES_EVENT(EntityDiedEvent)
+  NO_VEC DO(ecs::Commands cmd, ecs::Entity entity, const Health& hp, ecs::EventWriter<EntityDiedEvent> died, float) {
     if (hp.hp == 0) [[unlikely]] {
       cmd.destroy(entity);
       died.send(EntityDiedEvent{entity});
@@ -259,7 +256,7 @@ src/
 
 ### ✔ ️ECS & Core Engine
 - [x] **Batch `flush_spawn()` / `flush_destroy()`:** Group deferred spawns by target 
-archetype to pre-reserve column capacity once per frame, and sort/compact `DestroyBucket` 
+archetype to pre-reserve column capacity once per frame, and sort/compact `PendingDestroy` 
 rows descending to minimize random cache misses during swap-and-pop.
 - [x] **Query filters (`With<...>`, `Without<...>`, ~~`Changed<...>`~~):** Extend `View` 
 matching beyond exact component presence to support exclusion filters ~~and change 
@@ -281,8 +278,8 @@ and automatic invalidation on target destruction.
 (`InputState`, `TimeState`, `Camera`, `PhysicsConfig`) injectable into systems 
 via `ecs::Res<T>` and `ecs::ResMut<T>`.
 - [x] **Event / message bus (`EventQueue<T>`):** Double-buffered, lock-free per-worker 
-ring buffers flushed at frame boundaries (`CollisionEvent`, `DamageEvent`, `SpawnSoundEvent`) 
-to decouple systems.
+buffers flushed at frame boundaries (`CollisionEvent`, `DamageEvent`, `SpawnSoundEvent`) to
+decouple systems.
 - [x] **Handle-based asset manager:** Generational handle pool (`AssetHandle<Mesh>`, 
 `AssetHandle<Texture>`) with background streaming jobs dispatched onto `ThreadPool`.
 - [x] **Deterministic PRNG & fixed-timestep accumulator:** Split `FramePacer` into 
@@ -295,15 +292,14 @@ or 2D/3D BVH rebuilt in parallel each physics step to avoid O(N²) collision che
 - [ ] **Transform hierarchy (`Parent` / `Children` + `LocalToWorld`):** Depth-sorted 
 or dirty-flagged transform propagation pass for attached hitboxes, weapons, and 
 camera rigs.
-- [ ] **Windowing & input layer:** Integrate SDL3.
-- [ ] **Rendering backend:** Bring up a minimal Vulkan / D3D12 or WebGPU renderer 
+- [x] **Windowing & input layer:** Integrate SDL3.
+- [x] **Rendering backend:** Bring up a minimal Vulkan / D3D12 or WebGPU renderer 
 driven by a `RenderSystem` querying `Position` + mesh/sprite components.
 - [ ] **Audio engine (`miniaudio` / XAudio2):** Lock-free command queue fed by 
 an `AudioSystem` querying positional emitters (`Position` + `AudioSource`).
 
 ### Tooling & Build
-- [x] **Debug telemetry & profiler overlay:** Frame-time histograms, per-system 
-`Pipeline` timings, worker thread steal/pop metrics, and Dear ImGui integration.
+- [x]  **Tracy profiler integration:** Per-system `Pipeline` zones, worker thread naming, `FrameMark` boundaries, and `snmalloc` allocation tracking.
 - [ ] **Scene serialization & hot-reload:** Binary or JSON/TOML world snapshot 
 loader/saver leveraging `AggregateTraits` reflection to serialize component columns 
 directly.

@@ -28,7 +28,7 @@ export namespace ecs {
     };
 
     explicit EventQueue(usize worker_count)
-      : worker_count_(worker_count > 0 ? worker_count : 1),
+      : worker_count_(worker_count + 1),
         write_buffers_(new WorkerBuffer[worker_count_]) {}
 
     ~EventQueue() {
@@ -60,7 +60,7 @@ export namespace ecs {
 
     /** Returns the write buffer for the calling worker thread (defaults to slot 0 on main thread). */
     [[nodiscard]] WorkerBuffer& local_buffer() noexcept {
-      const usize idx = core::tls_local_queue ? core::tls_worker_index : 0;
+      const usize idx = core::tls_local_queue ? (core::tls_worker_index + 1) : 0;
       assert(idx < worker_count_);
       return write_buffers_[idx];
     }

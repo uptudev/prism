@@ -139,7 +139,9 @@ public:
 
   /** Gets a collision bucket by the current worker index */
   [[nodiscard]] CollisionBucket& collision_bucket() noexcept {
-    return buckets_[core::tls_worker_index].collisions;
+    const usize idx = core::tls_local_queue ? (core::tls_worker_index + 1) : 0;
+    assert(idx <= worker_count_);
+    return buckets_[idx].collisions;
   }
 
   /**
@@ -275,7 +277,7 @@ private:
 template <typename... Archetypes>
 World<Archetypes...>::World() noexcept
   : worker_count_(core::ThreadPool::init().thread_count() > 0 ? core::ThreadPool::init().thread_count() : 1),
-    buckets_(std::make_unique<WorkerBuckets[]>(worker_count_)),
+    buckets_(std::make_unique<WorkerBuckets[]>(worker_count_ + 1)),
     spawn_events_(worker_count_),
     destroy_events_(worker_count_),
     bind_ref_events_(worker_count_) {

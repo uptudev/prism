@@ -123,7 +123,7 @@ export namespace core {
 
     explicit WorkerRngPool(uint64_t base_seed = 0x9e3779b97f4a7c15ull) {
       const usize threads = ThreadPool::init().thread_count();
-      count_ = threads > 0 ? threads : 1;
+      count_ = threads + 1;
       slots_ = std::make_unique<WorkerSlot[]>(count_);
       reseed(base_seed);
     }
@@ -138,7 +138,7 @@ export namespace core {
     }
 
     [[nodiscard]] Rng& local() noexcept {
-      const usize idx = tls_local_queue ? tls_worker_index : 0;
+      const usize idx = tls_local_queue ? (tls_worker_index + 1) : 0;
       assert(idx < count_);
       return slots_[idx].rng;
     }

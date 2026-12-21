@@ -10,3 +10,9 @@
 [submodule "libs/tracy"]
 	path = libs/tracy
 	url = https://github.com/wolfpld/tracy
+[submodule "libs/SDL_shadercross"]
+	path = libs/SDL_shadercross
+	url = https://github.com/libsdl-org/SDL_shadercross
+[submodule "libs/glm"]
+	path = libs/glm
+	url = https://github.com/g-truc/glm

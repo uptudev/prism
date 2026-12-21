@@ -37,7 +37,7 @@ export namespace ecs {
   using namespace components;
 
   /** Controllable player entity archetype. */
-  struct Player { using Components = List<Position, Velocity, Health, BoundingSphere, DamageAccum>; };
+  struct Player { using Components = List<Position, Velocity, BoundingSphere>; };
 
   /** Hostile NPC entity archetype. */
   struct Enemy { using Components = List<Position, Velocity, Health, BoundingSphere, DamageAccum>; };

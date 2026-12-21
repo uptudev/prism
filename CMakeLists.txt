@@ -4,7 +4,7 @@ project(
     prism
     VERSION 0.1.0
     DESCRIPTION "A data-first game engine"
-    LANGUAGES CXX)
+    LANGUAGES C CXX)
 
 # set the output directory for built objects.
 # This makes sure that the dynamic library goes into the build directory automatically.
@@ -22,11 +22,13 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 if(WIN32)
-    set(SNMALLOC_EXPATRIATE_MALLOC ON CACHE BOOL "" FORCE)
-    set(SNMALLOC_WIN8COMPAT ON CACHE BOOL "" FORCE)
+  set(LLVM_HOST_TRIPLE "x86_64-pc-windows-msvc" CACHE STRING "" FORCE)
+  set(SNMALLOC_EXPATRIATE_MALLOC ON CACHE BOOL "" FORCE)
+  set(SNMALLOC_WIN8COMPAT ON CACHE BOOL "" FORCE)
 endif()
 
 add_subdirectory(libs/EASTL)
+add_subdirectory(libs/glm)
 set(SNMALLOC_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 add_subdirectory(libs/snmalloc)
 add_subdirectory(libs/SDL)
@@ -55,7 +57,13 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
   EASTL
   snmalloc
   SDL3::SDL3
+  glm::glm-header-only
   Tracy::TracyClient
+)
+
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+  GLM_FORCE_RADIANS
+  GLM_FORCE_DEPTH_ZERO_TO_ONE
 )
 
 if(PRISM_ENABLE_TRACY)
@@ -84,5 +92,75 @@ if(lto_supported)
 endif()
 
 include(GNUInstallDirs)
+
+# --- SDL_shadercross CLI & Offline Shader Compilation ---
+set(SDLSHADERCROSS_CLI ON CACHE BOOL "" FORCE)
+set(SDLSHADERCROSS_VENDORED ON CACHE BOOL "" FORCE)
+set(SDLSHADERCROSS_SPIRVCROSS_SHARED OFF CACHE BOOL "" FORCE)
+set(SDLSHADERCROSS_WERROR OFF CACHE BOOL "" FORCE)
+set(SDLSHADERCROSS_INSTALL OFF CACHE BOOL "" FORCE)
+
+# Load prebuilt DXC binaries so we don't compile LLVM from source
+set(DirectXShaderCompiler_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libs/SDL_shadercross/external/DirectXShaderCompiler-binaries")
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/libs/SDL_shadercross/cmake")
+find_package(DirectXShaderCompiler REQUIRED)
+
+# Temporarily set SDLSHADERCROSS_DXC OFF so SDL_shadercross skips building
+# external/DirectXShaderCompiler from source, then wire prebuilt DXC manually:
+set(SDLSHADERCROSS_DXC OFF CACHE BOOL "" FORCE)
+add_subdirectory(libs/SDL_shadercross EXCLUDE_FROM_ALL)
+set(SDLSHADERCROSS_DXC ON CACHE BOOL "" FORCE)
+
+foreach(_sc_target SDL3_shadercross-shared SDL3_shadercross-static)
+  if(TARGET ${_sc_target})
+    target_compile_definitions(${_sc_target} PRIVATE SDL_SHADERCROSS_DXC)
+    target_link_libraries(${_sc_target} PRIVATE DirectXShaderCompiler::dxcompiler)
+  endif()
+endforeach()
+
+# Copy prebuilt dxcompiler.dll and dxil.dll next to shadercross.exe
+add_custom_command(
+  OUTPUT "${CMAKE_BINARY_DIR}/$<CONFIGURATION>/dxcompiler.dll"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    $<TARGET_FILE:DirectXShaderCompiler::dxcompiler>
+    $<TARGET_FILE:DirectXShaderCompiler::dxil>
+    $<TARGET_FILE_DIR:shadercross>
+  DEPENDS shadercross
+  VERBATIM
+)
+
+set(SHADER_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+set(SHADER_OUT_DIR "${CMAKE_BINARY_DIR}/$<CONFIGURATION>/shaders")
+
+set(HLSL_SHADERS
+  "${SHADER_SRC_DIR}/sphere.vert.hlsl"
+  "${SHADER_SRC_DIR}/sphere.frag.hlsl"
+)
+
+set(COMPILED_SHADERS "")
+
+foreach(SHADER_SRC IN LISTS HLSL_SHADERS)
+  get_filename_component(SHADER_NAME "${SHADER_SRC}" NAME_WLE) # e.g., sphere.vert
+
+  foreach(EXT spv dxil msl)
+    set(SHADER_OUT "${SHADER_OUT_DIR}/${SHADER_NAME}.${EXT}")
+    add_custom_command(
+      OUTPUT "${SHADER_OUT}"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT_DIR}"
+      COMMAND $<TARGET_FILE:shadercross> "${SHADER_SRC}" -o "${SHADER_OUT}"
+      DEPENDS "${SHADER_SRC}" shadercross
+      COMMENT "Compiling ${SHADER_NAME}.hlsl -> ${SHADER_NAME}.${EXT}"
+      VERBATIM
+    )
+    list(APPEND COMPILED_SHADERS "${SHADER_OUT}")
+  endforeach()
+endforeach()
+
+add_custom_target(prism_shaders DEPENDS
+  "${CMAKE_BINARY_DIR}/$<CONFIGURATION>/dxcompiler.dll"
+  ${COMPILED_SHADERS}
+)
+add_dependencies(${PROJECT_NAME} prism_shaders)
+
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 

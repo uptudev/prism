@@ -101,7 +101,7 @@ export namespace gen {
    */
   template <typename T, usize N = FieldCount<std::remove_cvref_t<T>>::value>
   struct AggregateTraits {
-    static_assert(N <= 32, "AggregateTraits supports up to 16 fields; split into multiple components.");
+    static_assert(N <= 32, "AggregateTraits supports up to 32 fields; split into multiple components.");
   };
 
   template <typename T>

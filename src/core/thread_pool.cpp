@@ -59,6 +59,10 @@ export namespace core {
     ThreadPool& operator=(const ThreadPool&) = delete;
     virtual ~ThreadPool() = default;
 
+    void submit(Job job) {
+      enqueue_job(job);
+    }
+
     /**
      * Returns the process-wide singleton thread pool instance, spawning
      * `hardware_concurrency() - 1` workers (clamped to `[1, kMaxThreads]`).

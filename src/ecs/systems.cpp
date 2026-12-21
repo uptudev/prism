@@ -3,14 +3,7 @@ module;
 #include <EASTL/tuple.h>
 #include <atomic>
 
-#define NO_VEC static constexpr bool kNoVectorize = true;
-#define DO(...) EA_FORCE_INLINE static void update(__VA_ARGS__)
-#define WITH(...) using Components = gen::List<__VA_ARGS__>;
-#define FILTER(...) using Filter = gen::List<__VA_ARGS__>;
-#define READS(...) using Reads = gen::List<__VA_ARGS__>;
-#define WRITES(...) using Writes = gen::List<__VA_ARGS__>;
-#define READS_EVENT(...) using ReadsEvents = gen::List<__VA_ARGS__>;
-#define WRITES_EVENT(...) using WritesEvents = gen::List<__VA_ARGS__>;
+#include "../core/macros.hpp"
 
 /**
  * Stateless ECS systems and system-group type lists.
@@ -94,11 +87,4 @@ export namespace ecs::systems {
 
 } // namespace ecs::systems
 
-#undef NO_VEC
-#undef DO
-#undef WITH
-#undef FILTER
-#undef READS
-#undef WRITES
-#undef READS_EVENT
-#undef WRITES_EVENT
+#include "../core/undef.hpp"

@@ -144,7 +144,7 @@ export namespace core {
       std::unique_lock lock(mutex_);
       if (!is_alive_locked(handle)) [[unlikely]] return false;
 
-      Slot& s = *slots_[handle.index];
+      Slot& s = *slots_[handle.index()];
       if (s.path_hash != 0) {
         path_cache_.erase(s.path_hash);
         s.path_hash = 0;
