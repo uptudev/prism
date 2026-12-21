@@ -187,13 +187,13 @@ export namespace ecs {
     void spawn(Cs&&... components) const;
 
     void destroy(Entity e) const {
-      assert(("Commands requires valid EventWriter<DestroyEvent>.", destroy_writer_.buffer != nullptr));
+      assert(destroy_writer_.buffer != nullptr && "Commands requires valid EventWriter<DestroyEvent>.");
       destroy_writer_.send(DestroyEvent{e});
     }
 
     template <auto MemberPtr>
     void bind_ref(Entity owner, Entity target) const {
-      assert(("Commands requires valid EventWriter<BindRefEvent>.", bind_writer_.buffer != nullptr));
+      assert(bind_writer_.buffer != nullptr && "Commands requires valid EventWriter<BindRefEvent>.");
       if (!owner.is_valid() || !target.is_valid()) [[unlikely]] return;
 
       static const ClearRefFn<WorldTable> clearer = resolve_clearer<WorldTable, MemberPtr>();
@@ -214,14 +214,14 @@ export namespace ecs {
 
   template <typename EntityType, typename... Cs>
   void Commands::spawn(Cs&&... components) const {
-    assert(("Commands requires valid EventWriter<SpawnEvent>.", spawn_writer_.buffer != nullptr));
+    assert(spawn_writer_.buffer != nullptr && "Commands requires valid EventWriter<SpawnEvent>.");
 
     using TargetSig = typename EntityType::Components;
     using TargetArch = typename ListToArchetype<TargetSig>::type;
     using PackType = TrivialPack<std::decay_t<Cs>...>;
 
     static const uint32_t arch_idx = static_cast<uint32_t>(table_->find_archetype_index<TargetSig>());
-    assert(("EntityType archetype not registered in World.", arch_idx != static_cast<uint32_t>(-1)));
+    assert(arch_idx != static_cast<uint32_t>(-1) && "EntityType archetype not registered in World.");
 
     SpawnEvent& ev = spawn_writer_.emplace();
     ev.arch_idx = arch_idx;

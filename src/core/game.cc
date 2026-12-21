@@ -1,5 +1,6 @@
 module;
 #include <atomic>
+#include <tracy/Tracy.hpp>
 
 module game;
 import aliases;
@@ -23,9 +24,12 @@ namespace core {
       float dt = pacer_.begin_frame();
 
       if (fixed) {
+        ZoneScopedN("FixedStepLoop");
         while (pacer_.pop_fixed_step(fixed_dt)) {
+          ZoneScopedN("FixedSubstep");
           frame_complete_.store(false, mem_rel);
           pool_.run([this, world_ctx, fixed, fixed_dt]() {
+            ZoneScopedN("Worker::FixedStep");
             fixed(world_ctx, fixed_dt);
             frame_complete_.store(true, mem_rel);
             frame_complete_.notify_one();
@@ -36,8 +40,10 @@ namespace core {
       }
 
       if (par) {
+        ZoneScopedN("ParStep");
         frame_complete_.store(false, mem_rel);
         pool_.run([this, world_ctx, par, dt]() {
+          ZoneScopedN("Worker::ParStep");
           par(world_ctx, dt);
           frame_complete_.store(true, mem_rel);
           frame_complete_.notify_one();
@@ -45,9 +51,16 @@ namespace core {
         frame_complete_.wait(false, mem_acq);
       }
 
-      if (sync) sync(world_ctx, dt);
+      if (sync) {
+        ZoneScopedN("SyncStep");
+        sync(world_ctx, dt);
+      }
       if (flush) flush(world_ctx);
-      pacer_.end_frame();
+      {
+        ZoneScopedN("FramePacer::end_frame");
+        pacer_.end_frame();
+      }
+      FrameMark;
     }
     usize thread_count() const override { return pool_.thread_count(); }
     FrameStats stats() const override { return pacer_.stats(); }

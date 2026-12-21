@@ -3,6 +3,7 @@ module;
 #include "EASTL/tuple.h"
 #include "EASTL/vector.h"
 #include "EASTL/utility.h"
+#include <tracy/Tracy.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -335,7 +336,7 @@ T& World<Archetypes...>::resource() {
       slot.ptr = new RawT();
       slot.destroy = +[](void* p) { delete static_cast<RawT*>(p); };
     } else {
-      assert(("Requested non-default-constructible resource was not inserted into World.", false));
+      assert(false && "Requested non-default-constructible resource was not inserted into World.");
       std::abort();
     }
   }
@@ -425,6 +426,7 @@ void World<Archetypes...>::bind_ref(Entity owner, Entity target) {
 
 template <typename... Archetypes>
 void World<Archetypes...>::flush_destroy() {
+  ZoneScopedN("World::flush_destroy");
   destroy_buffer_.clear();
 
   destroy_events_.for_each_pending([&](const DestroyEvent& ev) {
@@ -458,6 +460,7 @@ void World<Archetypes...>::flush_destroy() {
 
 template <typename... Archetypes>
 void World<Archetypes...>::flush_spawn() {
+  ZoneScopedN("World::flush_spawn");
   constexpr usize kNumArchetypes = sizeof...(Archetypes);
   eastl::array<usize, kNumArchetypes> spawn_counts{};
   bool any_spawns = false;
@@ -489,6 +492,7 @@ void World<Archetypes...>::flush_spawn() {
 
 template <typename... Archetypes>
 void World<Archetypes...>::flush_bind_refs() {
+  ZoneScopedN("World::flush_bind_refs");
   bind_ref_events_.for_each_pending([&](const BindRefEvent& rec) {
     if (ent_registry_.get_location(rec.owner) && ent_registry_.get_location(rec.target)) {
       back_refs_.insert(rec.target, BackRef{rec.owner, rec.clear});
@@ -499,6 +503,7 @@ void World<Archetypes...>::flush_bind_refs() {
 
 template <typename... Archetypes>
 void World<Archetypes...>::flush_events() {
+  ZoneScopedN("World::flush_events");
   for (const auto& flusher : event_flushers_) {
     flusher.swap(flusher.queue);
   }

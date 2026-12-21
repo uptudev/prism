@@ -1,6 +1,8 @@
 #include <EASTL/tuple.h>
-#include <SDL3/SDL.h>
+#include <chrono>
 #include <random>
+#include <thread>
+#include <tracy/Tracy.hpp>
 
 import core;
 import debug;
@@ -13,6 +15,15 @@ using namespace gen;
 using GameWorld = WorldFromList<ArchetypeBuilder<Player, Enemy, Bullet>::type>::type;
 
 int main() {
+  auto& logger = debug::Logger::init();
+#ifdef TRACY_ENABLE
+  tracy::SetThreadName("Main Thread");
+  logger.debug("Waiting for tracy to connect on localhost:8086...").flush();
+  while (!TracyIsConnected) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+#endif
+
   static SpatialGrid grid{2.0f};
   auto game = core::Game<GameWorld>::create()
     .with_par([](GameWorld& w, float dt) {
@@ -20,7 +31,6 @@ int main() {
       grid.rebuild_and_query<systems::CollisionRules>(w);
       CollisionPipeline::accumulate<systems::CollisionRules>(w);
     });
-  auto& logger = debug::Logger::init();
 
   std::mt19937 rng{42u};
   std::uniform_real_distribution<float> pos_xy{0.0f, 200.0f};

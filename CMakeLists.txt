@@ -31,6 +31,17 @@ set(SNMALLOC_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 add_subdirectory(libs/snmalloc)
 add_subdirectory(libs/SDL)
 
+option(PRISM_ENABLE_TRACY "Enable Tracy frame & memory profiler" ON)
+
+set(TRACY_ENABLE ${PRISM_ENABLE_TRACY} CACHE BOOL "" FORCE)
+set(TRACY_STATIC ON CACHE BOOL "" FORCE)
+set(TRACY_LTO ON CACHE BOOL "" FORCE)
+set(TRACY_NO_CALLSTACK OFF CACHE BOOL "" FORCE)
+set(TRACY_NO_EXIT ON CACHE BOOL "" FORCE)
+set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
+set(TRACY_ONLY_LOCALHOST ON CACHE BOOL "" FORCE)
+add_subdirectory(libs/tracy)
+
 file(GLOB_RECURSE MODULE_FILES CONFIGURE_DEPENDS "src/*.cpp")
 file(GLOB_RECURSE NONMODULE_FILES CONFIGURE_DEPENDS "src/*.cc")
 add_executable(${PROJECT_NAME} ${NONMODULE_FILES})
@@ -44,7 +55,15 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
   EASTL
   snmalloc
   SDL3::SDL3
+  Tracy::TracyClient
 )
+
+if(PRISM_ENABLE_TRACY)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE
+    TRACY_ENABLE
+    TRACY_ON_DEMAND
+  )
+endif()
 
 if(MSVC)
   target_compile_options(${PROJECT_NAME} PRIVATE

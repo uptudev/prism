@@ -8,6 +8,7 @@ module;
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <tracy/Tracy.hpp>
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
   #include <immintrin.h>
@@ -143,6 +144,7 @@ namespace ecs {
     usize& out_normal_n,
     uint32_t& out_table_mask
   ) {
+    ZoneScopedN("SpatialGrid::build");
     static_assert(sizeof(BoundingSphere) == sizeof(float), "BoundingSphere must be a tightly packed float for direct SIMD loads");
 
     const usize num_slices = std::min<usize>(worker_count, std::max<usize>(1, total_n / 4096));
@@ -185,6 +187,7 @@ namespace ecs {
 
     // 1. Parallel SIMD radius scan + L2-resident atomic histogram
     auto run_scan = +[](void* raw) {
+      ZoneScopedN("Grid::Scan");
       auto* j = static_cast<SliceJob*>(raw);
       j->local_large.clear();
       float max_r = 0.0f;
@@ -266,6 +269,7 @@ namespace ecs {
 
     // 4. Parallel direct scatter into sorted_
     auto run_scatter = +[](void* raw) {
+      ZoneScopedN("Grid::Scatter");
       auto* j = static_cast<SliceJob*>(raw);
       BucketSpan* __restrict buckets = j->grid->buckets_.data();
       const uint32_t* __restrict hashes = j->grid->cached_hashes_.data();

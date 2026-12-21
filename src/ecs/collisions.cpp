@@ -3,6 +3,7 @@ module;
 #include "EASTL/array.h"
 #include "EASTL/fixed_vector.h"
 #include "EASTL/tuple.h"
+#include <tracy/Tracy.hpp>
 #include "EASTL/vector.h"
 #include "../core/macros.hpp"
 #include <algorithm>
@@ -143,6 +144,7 @@ export namespace ecs {
 
     template <typename Rule, typename WorldType>
     static void accumulate_rule(WorldType& world) {
+      ZoneScopedN("CollisionPipeline::accumulate");
       using ArchTuple = typename WorldType::ArchetypeTuple;
       constexpr usize K = std::tuple_size_v<ArchTuple>;
       using EvalFn = void(*)(WorldType&, const ContactInfo&, uint32_t, uint32_t);
@@ -181,6 +183,7 @@ export namespace ecs {
       core::JobQueue* q = core::tls_local_queue;
 
       auto run = +[](void* raw) {
+        ZoneScopedN("CollisionPipeline::AccumulateBucket");
         auto* j = static_cast<AccumJob*>(raw);
         for (const CollisionPair& p : j->bucket->pairs) {
           const ContactInfo info{p.dist_sq, p.r_sum};
@@ -335,6 +338,7 @@ export namespace ecs {
     }
     template <typename RuleList, typename WorldType>
     void query_parallel(WorldType& world, usize n, uint32_t table_mask, uint64_t live_arch_mask, const ArchSpan* spans, usize span_count) {
+      ZoneScopedN("SpatialGrid::query");
       struct QueryJob {
         const SpatialGrid* grid;
         WorldType* world;
@@ -391,6 +395,7 @@ export namespace ecs {
       };
 
       auto run = +[](void* raw) {
+        ZoneScopedN("Grid::QueryChunk");
         auto* j = static_cast<QueryJob*>(raw);
         auto& out = j->world->collision_bucket().pairs;
         const float* __restrict sx_arr = j->grid->sorted_x_.data();

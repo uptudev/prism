@@ -83,7 +83,7 @@ export namespace core {
 
     /** Advances state by 2^128 calls (equivalent to 2^128 calls to `next_u64()`). */
     constexpr void jump() noexcept {
-      static constexpr uint64_t kJump[4] = {
+      constexpr uint64_t kJump[4] = {
         0x180ec6d33cfd0abaull, 0xd5a61266f0c9392cull,
         0xa9582618e03fc9aaull, 0x39abdc4529b1661cull
       };

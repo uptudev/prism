@@ -2,6 +2,7 @@ module;
 #include "EABase/config/eacompilertraits.h"
 #include <EASTL/tuple.h>
 #include <type_traits>
+#include <string_view>
 
 /**
  * Compile-time type list utilities and aggregate field reflection traits.
@@ -10,6 +11,26 @@ export module generics;
 import aliases;
 
 export namespace gen {
+
+  template <typename T>
+  consteval std::string_view type_name() noexcept {
+#if defined(__clang__) || defined(__GNUC__)
+    constexpr std::string_view sig = __PRETTY_FUNCTION__;
+    constexpr std::string_view prefix = "T = ";
+    const std::size_t start = sig.find(prefix) + prefix.size();
+    const std::size_t end = sig.find_last_of(']');
+    return sig.substr(start, end - start);
+#elif defined(_MSC_VER)
+    constexpr std::string_view sig = __FUNCSIG__;
+    constexpr std::string_view prefix = "type_name<";
+    const std::size_t start = sig.find(prefix) + prefix.size();
+    const std::size_t end = sig.find_last_of('>');
+    return sig.substr(start, end - start);
+#else
+    return "UnknownSystem";
+#endif
+  }
+
   /**
    * Dataless compile-time type list used to represent component signatures and system groups.
    */

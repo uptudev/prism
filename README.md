@@ -23,7 +23,7 @@ C++ structs while automatically storing everything in contiguous, SIMD-friendly
 Structure-of-Arrays (SoA) tables, scheduling non-conflicting systems into parallel 
 stages, and running across a Chase-Lev work-stealing thread pool.
 
-> **Status:** Early engine/ECS foundation — ECS core, spatial broadphase, events, resources, and fixed-timestep PRNG complete; asset streaming, rendering, and audio next.
+> **Status:** Early engine/ECS foundation — ECS core, spatial broadphase, events, resources, fixed-timestep PRNG, and asset streaming complete; rendering and audio next.
 
 
 ## Contents
@@ -302,7 +302,7 @@ driven by a `RenderSystem` querying `Position` + mesh/sprite components.
 an `AudioSystem` querying positional emitters (`Position` + `AudioSource`).
 
 ### Tooling & Build
-- [ ] **Debug telemetry & profiler overlay:** Frame-time histograms, per-system 
+- [x] **Debug telemetry & profiler overlay:** Frame-time histograms, per-system 
 `Pipeline` timings, worker thread steal/pop metrics, and Dear ImGui integration.
 - [ ] **Scene serialization & hot-reload:** Binary or JSON/TOML world snapshot 
 loader/saver leveraging `AggregateTraits` reflection to serialize component columns 

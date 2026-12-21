@@ -1,9 +1,11 @@
 module;
 #include <EABase/eabase.h>
 #include "EASTL/fixed_vector.h"
+#include <tracy/Tracy.hpp>
 
 #include <cstddef>
 #include <type_traits>
+#include <string_view>
 
 /**
  * Compile-time system dependency stage graph and pipeline unrolling.
@@ -174,6 +176,9 @@ export namespace ecs {
 
     template <typename Sys, typename WorldType>
     static EA_FORCE_INLINE void run_one_par(WorldType& world, float dt) {
+      ZoneScoped;
+      constexpr std::string_view sys_name = gen::type_name<Sys>();
+      ZoneName(sys_name.data(), sys_name.size());
       if constexpr (std::is_same_v<typename Sys::Components, gen::List<>>) {
         const auto res_tuple = bind_system_resources<Sys>(world);
         invoke_system_with_res<Sys>(world.commands(), Entity{}, dt, res_tuple);
@@ -184,6 +189,9 @@ export namespace ecs {
 
     template <typename Sys, typename WorldType>
     static EA_FORCE_INLINE void run_one_sync(WorldType& world, float dt) {
+      ZoneScoped;
+      constexpr std::string_view sys_name = gen::type_name<Sys>();
+      ZoneName(sys_name.data(), sys_name.size());
       if constexpr (std::is_same_v<typename Sys::Components, gen::List<>>) {
         const auto res_tuple = bind_system_resources<Sys>(world);
         invoke_system_with_res<Sys>(world.commands(), Entity{}, dt, res_tuple);
@@ -197,6 +205,7 @@ export namespace ecs {
     struct StageRunner<true, gen::List<gen::List<OnlySys>, RestStages...>> {
       template <typename WorldType>
       static EA_FORCE_INLINE void run(WorldType& world, float dt) {
+        ZoneScopedN("Pipeline::ParallelStage");
         run_one_par<OnlySys>(world, dt);
         StageRunner<true, gen::List<RestStages...>>::run(world, dt);
       }
@@ -207,6 +216,7 @@ export namespace ecs {
     struct StageRunner<true, gen::List<gen::List<S1, S2, MoreSys...>, RestStages...>> {
       template <typename WorldType>
       static EA_FORCE_INLINE void run(WorldType& world, float dt) {
+        ZoneScopedN("Pipeline::ParallelStage");
         a_usize pending_jobs{0};
         core::JobQueue* local_queue = core::tls_local_queue;
 

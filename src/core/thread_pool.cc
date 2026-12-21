@@ -1,6 +1,8 @@
 module;
 #include <atomic>
+#include <tracy/Tracy.hpp>
 #include <cstddef>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <ranges>
@@ -177,6 +179,10 @@ namespace core {
 
   private:
     void worker_loop(usize thread_id) {
+      char thread_name[32];
+      std::snprintf(thread_name, sizeof(thread_name), "Prism Worker %zu", thread_id);
+      tracy::SetThreadName(thread_name);
+
       auto& queue = *context[thread_id].get_queue();
       tls_local_queue = &queue;
       tls_pool_impl = this;
