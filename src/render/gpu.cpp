@@ -45,10 +45,6 @@ export namespace render {
   ) {
     glm::mat4 view = glm::lookAt(eye, target, world_up);
     glm::mat4 proj = glm::perspective(glm::radians(fov_degrees), aspect, near_plane, far_plane);
-
-    // Note: If using Vulkan backend and Y appears inverted, uncomment:
-    // proj[1][1] *= -1.0f;
-
     glm::mat4 view_proj = proj * view;
 
     // Camera basis vectors in world space (for billboard quad expansion in vertex shader)
