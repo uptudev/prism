@@ -1,171 +1,198 @@
 module;
-#include <array>
-#include <cstdint>
+#include <SDL3/SDL.h>
+#include <EASTL/string.h>
+#include <tracy/Tracy.hpp>
 #include <string_view>
 
-/**
- * SDL3 window lifecycle and per-frame / fixed-step keyboard and mouse input state.
- */
-export module window;
+module window;
 import aliases;
+import debug;
 
-export namespace platform {
+namespace platform {
 
-  /** Compact scancode indices matching SDL3 `SDL_Scancode` values (0..511). */
-  enum class Key : uint16_t {
-    Unknown = 0,
-    A = 4, B = 5, C = 6, D = 7, E = 8, F = 9, G = 10, H = 11, I = 12,
-    J = 13, K = 14, L = 15, M = 16, N = 17, O = 18, P = 19, Q = 20, R = 21,
-    S = 22, T = 23, U = 24, V = 25, W = 26, X = 27, Y = 28, Z = 29,
-    Num1 = 30, Num2 = 31, Num3 = 32, Num4 = 33, Num5 = 34,
-    Num6 = 35, Num7 = 36, Num8 = 37, Num9 = 38, Num0 = 39,
-    Return = 40, Escape = 41, Backspace = 42, Tab = 43, Space = 44,
-    Right = 79, Left = 80, Down = 81, Up = 82,
-    LCtrl = 224, LShift = 225, LAlt = 226,
-    RCtrl = 228, RShift = 229, RAlt = 230,
-    Count = 512
-  };
+  Window::Window(const WindowConfig& cfg) {
+    auto& logger = debug::Logger::init();
 
-  enum class MouseButton : uint8_t {
-    Left = 1,
-    Middle = 2,
-    Right = 3,
-    X1 = 4,
-    X2 = 5,
-    Count = 8
-  };
-
-  struct WindowConfig {
-    std::string_view title = "Prism";
-    uint32_t width = 1280;
-    uint32_t height = 720;
-    bool resizable = true;
-    bool high_dpi = true;
-  };
-
-  /**
-   * Injectable ECS resource (`Res<WindowState>`) reflecting current window dimensions and flags.
-   */
-  struct WindowState {
-    uint32_t width = 0;
-    uint32_t height = 0;
-    uint32_t fb_width = 0;
-    uint32_t fb_height = 0;
-    bool should_close = false;
-    bool minimized = false;
-    bool resized = false;
-    bool focused = true;
-  };
-
-  /**
-   * Injectable ECS resource (`Res<InputState>`) holding both:
-   * - Frame-scoped edges/deltas (cleared on `poll_events()`, for variable-dt `with_par` systems)
-   * - Fixed-step latched edges/deltas (cleared on `consume_fixed_step()`, for `with_fixed` systems)
-   */
-  struct InputState {
-    static constexpr usize kKeyCount = static_cast<usize>(Key::Count);
-    static constexpr usize kMouseCount = static_cast<usize>(MouseButton::Count);
-
-    // Live held states
-    std::array<uint8_t, kKeyCount> key_down{};
-    std::array<uint8_t, kMouseCount> mouse_down{};
-
-    // Frame-scoped edges & deltas (reset every `poll_events()`)
-    std::array<uint8_t, kKeyCount> frame_key_pressed{};
-    std::array<uint8_t, kKeyCount> frame_key_released{};
-    std::array<uint8_t, kMouseCount> frame_mouse_pressed{};
-    std::array<uint8_t, kMouseCount> frame_mouse_released{};
-    float mouse_x = 0.0f;
-    float mouse_y = 0.0f;
-    float frame_mouse_dx = 0.0f;
-    float frame_mouse_dy = 0.0f;
-    float frame_scroll_x = 0.0f;
-    float frame_scroll_y = 0.0f;
-
-    // Fixed-step latched edges & deltas (accumulated until `consume_fixed_step()`)
-    std::array<uint8_t, kKeyCount> fixed_key_pressed{};
-    std::array<uint8_t, kKeyCount> fixed_key_released{};
-    std::array<uint8_t, kMouseCount> fixed_mouse_pressed{};
-    std::array<uint8_t, kMouseCount> fixed_mouse_released{};
-    float fixed_mouse_dx = 0.0f;
-    float fixed_mouse_dy = 0.0f;
-    float fixed_scroll_x = 0.0f;
-    float fixed_scroll_y = 0.0f;
-
-    // --- Held Queries (safe in both `with_fixed` and `with_par`) ---
-    [[nodiscard]] constexpr bool is_key_down(Key k) const noexcept {
-      return key_down[static_cast<usize>(k)] != 0;
-    }
-    [[nodiscard]] constexpr bool is_mouse_down(MouseButton b) const noexcept {
-      return mouse_down[static_cast<usize>(b)] != 0;
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+      logger.critical("SDL_Init failed: {}", SDL_GetError()).flush();
+      return;
     }
 
-    // --- Fixed-Step Latched Queries (use inside `with_fixed`) ---
-    [[nodiscard]] constexpr bool is_key_pressed(Key k) const noexcept {
-      return fixed_key_pressed[static_cast<usize>(k)] != 0;
-    }
-    [[nodiscard]] constexpr bool is_key_released(Key k) const noexcept {
-      return fixed_key_released[static_cast<usize>(k)] != 0;
-    }
-    [[nodiscard]] constexpr bool is_mouse_pressed(MouseButton b) const noexcept {
-      return fixed_mouse_pressed[static_cast<usize>(b)] != 0;
-    }
-    [[nodiscard]] constexpr bool is_mouse_released(MouseButton b) const noexcept {
-      return fixed_mouse_released[static_cast<usize>(b)] != 0;
-    }
+    SDL_WindowFlags flags = 0;
+    if (cfg.resizable) flags |= SDL_WINDOW_RESIZABLE;
+    if (cfg.high_dpi)  flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
 
-    // --- Render-Frame Queries (use inside `with_par` / `with_sync` / main loop) ---
-    [[nodiscard]] constexpr bool is_frame_key_pressed(Key k) const noexcept {
-      return frame_key_pressed[static_cast<usize>(k)] != 0;
-    }
-    [[nodiscard]] constexpr bool is_frame_key_released(Key k) const noexcept {
-      return frame_key_released[static_cast<usize>(k)] != 0;
-    }
-    [[nodiscard]] constexpr bool is_frame_mouse_pressed(MouseButton b) const noexcept {
-      return frame_mouse_pressed[static_cast<usize>(b)] != 0;
-    }
-    [[nodiscard]] constexpr bool is_frame_mouse_released(MouseButton b) const noexcept {
-      return frame_mouse_released[static_cast<usize>(b)] != 0;
+    eastl::string title_z(cfg.title.data(), cfg.title.size());
+    SDL_Window* win = SDL_CreateWindow(
+      title_z.c_str(),
+      static_cast<int>(cfg.width),
+      static_cast<int>(cfg.height),
+      flags
+    );
+
+    if (!win) {
+      logger.critical("SDL_CreateWindow failed: {}", SDL_GetError()).flush();
+      SDL_Quit();
+      return;
     }
 
-    /** Clears latched fixed-step edges and deltas at the end of a fixed simulation substep. */
-    void consume_fixed_step() noexcept {
-      fixed_key_pressed.fill(0);
-      fixed_key_released.fill(0);
-      fixed_mouse_pressed.fill(0);
-      fixed_mouse_released.fill(0);
-      fixed_mouse_dx = 0.0f;
-      fixed_mouse_dy = 0.0f;
-      fixed_scroll_x = 0.0f;
-      fixed_scroll_y = 0.0f;
+    handle_ = win;
+    logger.success("Created SDL3 window '{}' ({}x{})", cfg.title, cfg.width, cfg.height).flush();
+  }
+
+  Window::~Window() {
+    if (handle_) {
+      SDL_DestroyWindow(static_cast<SDL_Window*>(handle_));
+      handle_ = nullptr;
+      SDL_Quit();
     }
-  };
+  }
 
-  /**
-   * RAII SDL3 Window & OS event pump.
-   */
-  class Window {
-  public:
-    explicit Window(const WindowConfig& cfg = {});
-    ~Window();
+  Window::Window(Window&& other) noexcept : handle_(other.handle_) {
+    other.handle_ = nullptr;
+  }
 
-    Window(const Window&) = delete;
-    Window& operator=(const Window&) = delete;
-    Window(Window&& other) noexcept;
-    Window& operator=(Window&& other) noexcept;
+  Window& Window::operator=(Window&& other) noexcept {
+    if (this != &other) {
+      if (handle_) {
+        SDL_DestroyWindow(static_cast<SDL_Window*>(handle_));
+        SDL_Quit();
+      }
+      handle_ = other.handle_;
+      other.handle_ = nullptr;
+    }
+    return *this;
+  }
 
-    /** Pumps all pending OS events and updates `win_state` and `input` for the new frame. */
-    void poll_events(WindowState& win_state, InputState& input) noexcept;
+  void Window::poll_events(WindowState& win_state, InputState& input) noexcept {
+    ZoneScopedN("Window::poll_events");
 
-    void set_title(std::string_view title) noexcept;
-    void set_relative_mouse_mode(bool enabled) noexcept;
+    // Clear frame-scoped edges/deltas only; fixed_* fields stay latched until `consume_fixed_step()`
+    input.frame_key_pressed.fill(0);
+    input.frame_key_released.fill(0);
+    input.frame_mouse_pressed.fill(0);
+    input.frame_mouse_released.fill(0);
+    input.frame_mouse_dx = 0.0f;
+    input.frame_mouse_dy = 0.0f;
+    input.frame_scroll_x = 0.0f;
+    input.frame_scroll_y = 0.0f;
+    win_state.resized = false;
 
-    /** Opaque `SDL_Window*` handle for `SDL_ClaimWindowForGPUDevice`. */
-    [[nodiscard]] void* native_handle() const noexcept { return handle_; }
-    [[nodiscard]] bool is_valid() const noexcept { return handle_ != nullptr; }
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+      switch (ev.type) {
+        case SDL_EVENT_QUIT:
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+          win_state.should_close = true;
+          break;
 
-  private:
-    void* handle_ = nullptr;
-  };
+        case SDL_EVENT_WINDOW_RESIZED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+          win_state.resized = true;
+          break;
 
-} // export namespace platform
+        case SDL_EVENT_WINDOW_MINIMIZED:
+          win_state.minimized = true;
+          break;
+
+        case SDL_EVENT_WINDOW_RESTORED:
+          win_state.minimized = false;
+          break;
+
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+          win_state.focused = true;
+          break;
+
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+          win_state.focused = false;
+          input.key_down.fill(0);
+          input.mouse_down.fill(0);
+          break;
+
+        case SDL_EVENT_KEY_DOWN: {
+          if (!ev.key.repeat) {
+            const usize sc = static_cast<usize>(ev.key.scancode);
+            if (sc < InputState::kKeyCount) {
+              input.key_down[sc] = 1;
+              input.frame_key_pressed[sc] = 1;
+              input.fixed_key_pressed[sc] = 1;
+            }
+          }
+          break;
+        }
+
+        case SDL_EVENT_KEY_UP: {
+          const usize sc = static_cast<usize>(ev.key.scancode);
+          if (sc < InputState::kKeyCount) {
+            input.key_down[sc] = 0;
+            input.frame_key_released[sc] = 1;
+            input.fixed_key_released[sc] = 1;
+          }
+          break;
+        }
+
+        case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+          const usize btn = static_cast<usize>(ev.button.button);
+          if (btn < InputState::kMouseCount) {
+            input.mouse_down[btn] = 1;
+            input.frame_mouse_pressed[btn] = 1;
+            input.fixed_mouse_pressed[btn] = 1;
+          }
+          break;
+        }
+
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+          const usize btn = static_cast<usize>(ev.button.button);
+          if (btn < InputState::kMouseCount) {
+            input.mouse_down[btn] = 0;
+            input.frame_mouse_released[btn] = 1;
+            input.fixed_mouse_released[btn] = 1;
+          }
+          break;
+        }
+
+        case SDL_EVENT_MOUSE_MOTION:
+          input.mouse_x = ev.motion.x;
+          input.mouse_y = ev.motion.y;
+          input.frame_mouse_dx += ev.motion.xrel;
+          input.frame_mouse_dy += ev.motion.yrel;
+          input.fixed_mouse_dx += ev.motion.xrel;
+          input.fixed_mouse_dy += ev.motion.yrel;
+          break;
+
+        case SDL_EVENT_MOUSE_WHEEL:
+          input.frame_scroll_x += ev.wheel.x;
+          input.frame_scroll_y += ev.wheel.y;
+          input.fixed_scroll_x += ev.wheel.x;
+          input.fixed_scroll_y += ev.wheel.y;
+          break;
+
+        default:
+          break;
+      }
+    }
+
+    if (handle_) {
+      auto* win = static_cast<SDL_Window*>(handle_);
+      int w = 0, h = 0, fbw = 0, fbh = 0;
+      SDL_GetWindowSize(win, &w, &h);
+      SDL_GetWindowSizeInPixels(win, &fbw, &fbh);
+      win_state.width = static_cast<uint32_t>(w);
+      win_state.height = static_cast<uint32_t>(h);
+      win_state.fb_width = static_cast<uint32_t>(fbw);
+      win_state.fb_height = static_cast<uint32_t>(fbh);
+    }
+  }
+
+  void Window::set_title(std::string_view title) noexcept {
+    if (!handle_) return;
+    eastl::string title_z(title.data(), title.size());
+    SDL_SetWindowTitle(static_cast<SDL_Window*>(handle_), title_z.c_str());
+  }
+
+  void Window::set_relative_mouse_mode(bool enabled) noexcept {
+    if (!handle_) return;
+    SDL_SetWindowRelativeMouseMode(static_cast<SDL_Window*>(handle_), enabled);
+  }
+
+} // namespace platform

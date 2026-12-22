@@ -1,20 +1,14 @@
 module;
 #include "EABase/eabase.h"
-#include "EASTL/array.h"
 #include "EASTL/fixed_vector.h"
-#include "EASTL/tuple.h"
-#include <tracy/Tracy.hpp>
 #include "EASTL/vector.h"
 #include "../core/macros.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <numeric>
-#include <type_traits>
+#include <tracy/Tracy.hpp>
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
   #include <immintrin.h>
@@ -22,663 +16,295 @@ module;
   #include <arm_neon.h>
 #endif
 
-export module collisions;
+module collisions;
 import aliases;
-import archetypes;
-import clock;
-import commands;
 import components;
-import entities;
-import generics;
 import thread_pool;
-import view;
-import world;
 
-export namespace ecs {
+namespace {
 
-  // Portable prefetch helper (works on Clang/GCC x86 & ARM, plus MSVC)
-  EA_FORCE_INLINE void prefetch_l1(const void* ptr) noexcept {
-#if defined(__GNUC__) || defined(__clang__)
-    __builtin_prefetch(ptr, 0, 3);
-#elif defined(_M_X64) || defined(_M_IX86)
-    _mm_prefetch(static_cast<const char*>(ptr), _MM_HINT_T0);
-#endif
-  }
-
-
-  struct ContactInfo {
-    float dist_sq, r_sum;
-  };
-
-  template <typename ArchList, typename ReqList>
-  struct HasAllFromList;
-
-  template <typename ArchList, typename... Cs>
-  struct HasAllFromList<ArchList, gen::List<Cs...>> {
-    static constexpr bool value = gen::HasAllComponents<ArchList, Cs...>;
-  };
-
-  template <typename ArchList, typename ReqList>
-  inline constexpr bool has_all_from_list_v = HasAllFromList<ArchList, ReqList>::value;
-
-  class CollisionPipeline {
-  public:
-    template <typename RuleList, typename WorldType>
-    static consteval auto build_interaction_masks() noexcept {
-      using ArchTuple = typename WorldType::ArchetypeTuple;
-      constexpr usize K = std::tuple_size_v<ArchTuple>;
-      eastl::array<uint64_t, K> masks{};
-      if constexpr (!std::is_void_v<RuleList>) {
-        [&]<typename... Rules>(gen::List<Rules...>) {
-          auto add_rule = [&]<typename R>() {
-            [&]<usize... Is>(std::index_sequence<Is...>) {
-              ([&]<usize I>(std::integral_constant<usize, I>) {
-                using ArchA = eastl::tuple_element_t<I, ArchTuple>;
-                [&]<usize... Js>(std::index_sequence<Js...>) {
-                  ([&]<usize J>(std::integral_constant<usize, J>) {
-                    using ArchB = eastl::tuple_element_t<J, ArchTuple>;
-                    constexpr bool ab =
-                      has_all_from_list_v<typename ArchA::Components, typename R::SelfRead> &&
-                      has_all_from_list_v<typename ArchB::Components, typename R::OtherRead> &&
-                      gen::Contains<typename R::SelfAccum, typename ArchA::Components>::value &&
-                      gen::Contains<typename R::OtherAccum, typename ArchB::Components>::value;
-                    if constexpr (ab) {
-                      masks[I] |= (1ull << J);
-                      masks[J] |= (1ull << I);
-                    }
-                  }(std::integral_constant<usize, Js>{}), ...);
-                }(std::make_index_sequence<K>());
-              }(std::integral_constant<usize, Is>{}), ...);
-            }(std::make_index_sequence<K>());
-          };
-          (add_rule.template operator()<Rules>(), ...);
-        }(RuleList{});
-      } else {
-        for (usize i = 0; i < K; ++i) masks[i] = ~0ull;
-      }
-      return masks;
-    }
-
-    template <typename RuleList, typename WorldType>
-    static void accumulate(WorldType& world) {
-      [&]<typename... Rules>(gen::List<Rules...>) {
-        (accumulate_rule<Rules>(world), ...);
-      }(RuleList{});
-    }
-
-    template <typename RuleList, typename WorldType>
-    static void resolve_par(WorldType& world, float dt) {
-      [&]<typename... Rules>(gen::List<Rules...>) {
-        (resolve_rule<Rules>(world, dt), ...);
-      }(RuleList{});
-    }
-
-  private:
-    template <typename Rule, typename WorldType, usize I, usize J>
-    static consteval auto make_eval_cell() noexcept {
-      using ArchTuple = typename WorldType::ArchetypeTuple;
-      using EvalFn = void(*)(WorldType&, const ContactInfo&, uint32_t, uint32_t);
-      using ArchA = eastl::tuple_element_t<I, ArchTuple>;
-      using ArchB = eastl::tuple_element_t<J, ArchTuple>;
-      using SelfRead = typename Rule::SelfRead;
-      using OtherRead = typename Rule::OtherRead;
-      using SelfAccum = typename Rule::SelfAccum;
-      using OtherAccum = typename Rule::OtherAccum;
-
-      if constexpr (has_all_from_list_v<typename ArchA::Components, SelfRead> &&
-                    has_all_from_list_v<typename ArchB::Components, OtherRead> &&
-                    gen::Contains<SelfAccum, typename ArchA::Components>::value &&
-                    gen::Contains<OtherAccum, typename ArchB::Components>::value) {
-        return static_cast<EvalFn>(+[](WorldType& w, const ContactInfo& c, uint32_t ra, uint32_t rb) {
-          auto& a = w.template get_archetype<ArchA>();
-          auto& b = w.template get_archetype<ArchB>();
-          [&]<typename... SCs, typename... OCs>(gen::List<SCs...>, gen::List<OCs...>) {
-            Rule::evaluate(c, a.template get_row<SCs>().get(ra)..., b.template get_row<OCs>().get(rb)...,
-                           a.template get_row<SelfAccum>().get(ra), b.template get_row<OtherAccum>().get(rb));
-          }(SelfRead{}, OtherRead{});
-        });
-      } else {
-        return static_cast<EvalFn>(nullptr);
-      }
-    }
-
-    template <typename Rule, typename WorldType>
-    static void accumulate_rule(WorldType& world) {
-      ZoneScopedN("CollisionPipeline::accumulate");
-      using ArchTuple = typename WorldType::ArchetypeTuple;
-      constexpr usize K = std::tuple_size_v<ArchTuple>;
-      using EvalFn = void(*)(WorldType&, const ContactInfo&, uint32_t, uint32_t);
-      using SelfRead = typename Rule::SelfRead;
-      using OtherRead = typename Rule::OtherRead;
-      using SelfAccum = typename Rule::SelfAccum;
-      using OtherAccum = typename Rule::OtherAccum;
-
-      static constexpr auto kTable = []<usize... Is>(std::index_sequence<Is...>) {
-        return eastl::array<eastl::array<EvalFn, K>, K>{
-          []<usize I, usize... Js>(std::integral_constant<usize, I>, std::index_sequence<Js...>) {
-            return eastl::array<EvalFn, K>{ make_eval_cell<Rule, WorldType, I, Js>()... };
-          }(std::integral_constant<usize, Is>{}, std::make_index_sequence<K>{})...
-        };
-      }(std::make_index_sequence<K>());
-
-      constexpr bool kAsymmetric = !std::is_same_v<SelfRead, OtherRead> || !std::is_same_v<SelfAccum, OtherAccum>;
-
-      struct AccumJob {
-        WorldType* world;
-        const CollisionBucket* bucket;
-        a_usize* pending;
-      };
-
-      eastl::fixed_vector<AccumJob, core::kMaxThreads + 1, true> jobs;
-      a_usize pending{0};
-
-      world.for_each_collision_bucket([&](const CollisionBucket& bucket) {
-        if (!bucket.pairs.empty()) {
-          jobs.push_back(AccumJob{&world, &bucket, &pending});
-        }
-      });
-
-      if (jobs.empty()) return;
-      pending.store(jobs.size(), mem_rlx);
-      core::JobQueue* q = core::tls_local_queue;
-
-      auto run = +[](void* raw) {
-        ZoneScopedN("CollisionPipeline::AccumulateBucket");
-        auto* j = static_cast<AccumJob*>(raw);
-        for (const CollisionPair& p : j->bucket->pairs) {
-          const ContactInfo info{p.dist_sq, p.r_sum};
-          if (auto fn = kTable[p.arch_a][p.arch_b]) fn(*j->world, info, p.row_a, p.row_b);
-          if constexpr (kAsymmetric) {
-            if (auto fn = kTable[p.arch_b][p.arch_a]) fn(*j->world, info, p.row_b, p.row_a);
-          }
-        }
-        j->pending->fetch_sub(1, mem_rel);
-      };
-
-      for (auto& jd : jobs) {
-        if (!core::try_push_local_job(q, core::Job(run, &jd))) [[unlikely]] run(&jd);
-      }
-      core::notify_workers();
-      while (pending.load(mem_acq) > 0) {
-        if (auto job = core::try_pop_local_job(q)) job->execute(); else core::cpu_pause();
-      }
-    }
-
-    template <typename Rule, typename WorldType>
-    static void resolve_rule(WorldType& world, float dt) {
-      if constexpr (requires { typename Rule::SelfApply; }) {
-        [&]<typename... Cs>(gen::List<Cs...>) {
-          world.template view<Cs..., typename Rule::SelfAccum>().template par_each<typename Rule::SelfApply>(dt);
-        }(typename Rule::SelfApply::Components{});
-      }
-      if constexpr (requires { typename Rule::OtherApply; }) {
-        [&]<typename... Cs>(gen::List<Cs...>) {
-          world.template view<Cs..., typename Rule::OtherAccum>().template par_each<typename Rule::OtherApply>(dt);
-        }(typename Rule::OtherApply::Components{});
-      }
-    }
-  };
-
-  struct GridTimingStats {
-    double build_ms = 0.0;
-    double query_ms = 0.0;
-    uint64_t frames = 0;
-  };
-  class SpatialGrid {
-  public:
-    static constexpr uint32_t kMinTableBits = 14;
-    static constexpr uint32_t kMaxTableBits = 20;
-    static constexpr uint32_t kMaxTableSize = 1u << kMaxTableBits;
-    static constexpr usize kMaxWorkers = core::kMaxThreads + 1;
-    static constexpr float kLargeRadiusCap = 4.0f;
-
-    struct BucketSpan { uint32_t offset; uint32_t count; };
-
-    struct LargeProxy {
-      float x, y, z, radius;
-      uint32_t row;
-      uint16_t arch_idx;
-    };
-
-    explicit SpatialGrid(float min_cell_size = 2.0f);
-
-    const GridTimingStats& timing_stats() const noexcept { return stats_; }
-
-    template <typename RuleList = void, typename WorldType>
-    void rebuild_and_query(WorldType& world) {
-      const auto t0 = std::chrono::steady_clock::now();
-      world.for_each_collision_bucket([](CollisionBucket& b) { b.pairs.clear(); });
-
-      eastl::fixed_vector<ArchSpan, 64, true> spans;
-      usize total_n = 0;
-      uint16_t arch_idx = 0;
-      uint64_t live_arch_mask = 0;
-
-      eastl::apply([&](auto&... archs) {
-        auto inspect = [&](auto& arch) {
-          using Arch = std::decay_t<decltype(arch)>;
-          if constexpr (gen::HasAllComponents<typename Arch::Components, Position, BoundingSphere>) {
-            const uint32_t n = static_cast<uint32_t>(arch.count);
-            if (n > 0) {
-              auto [px, py, pz] = arch.template get_row<Position>().span();
-              auto [pr] = arch.template get_row<BoundingSphere>().span();
-              spans.push_back(ArchSpan{
-                arch.get_entities().data(), px, py, pz, pr, total_n, n, arch_idx
-              });
-              total_n += n;
-              live_arch_mask |= (1ull << arch_idx);
-            }
-          }
-          ++arch_idx;
-        };
-        (inspect(archs), ...);
-      }, world.archetypes());
-
-      if (total_n < 2) return;
-
-      usize normal_n = 0;
-      uint32_t table_mask = 0;
-      build_grid_impl(spans.data(), spans.size(), total_n, world.worker_count(), normal_n, table_mask);
-
-      const auto t1 = std::chrono::steady_clock::now();
-      query_parallel<RuleList>(world, normal_n, table_mask, live_arch_mask, spans.data(), spans.size());
-      const auto t2 = std::chrono::steady_clock::now();
-
-      stats_.build_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
-      stats_.query_ms += std::chrono::duration<double, std::milli>(t2 - t1).count();
-      stats_.frames++;
-    }
-
-  private:
-    struct ArchSpan {
-      const Entity* ents;
-      const float* px;
-      const float* py;
-      const float* pz;
-      const BoundingSphere* pr;
-      usize base_offset;
-      uint32_t count;
-      uint16_t arch_idx;
-    };
-
-    void build_grid_impl(
-      const ArchSpan* spans,
-      usize span_count,
-      usize total_n,
-      usize worker_count,
-      usize& out_normal_n,
-      uint32_t& out_table_mask
-    );
-
-    static EA_FORCE_INLINE int32_t fast_floor(float x) noexcept {
-      int32_t i = static_cast<int32_t>(x);
-      return i - (x < static_cast<float>(i));
-    }
-
-    static EA_FORCE_INLINE uint32_t part1by2(uint32_t n) noexcept {
-      n &= 0x000003ffu;
-      n = (n ^ (n << 16)) & 0xff0000ffu;
-      n = (n ^ (n <<  8)) & 0x0300f00fu;
-      n = (n ^ (n <<  4)) & 0x030c30c3u;
-      n = (n ^ (n <<  2)) & 0x09249249u;
-      return n;
-    }
-
-    static EA_FORCE_INLINE uint32_t hash_cell(int32_t cx, int32_t cy, int32_t cz, uint32_t mask) noexcept {
-      const uint32_t ux = static_cast<uint32_t>(cx) & 0x3ffu;
-      const uint32_t uy = static_cast<uint32_t>(cy) & 0x3ffu;
-      const uint32_t uz = static_cast<uint32_t>(cz) & 0x3ffu;
-      uint32_t m = part1by2(ux) | (part1by2(uy) << 1) | (part1by2(uz) << 2);
-      m ^= (m >> 17);
-      return m & mask;
-    }
-
-    static EA_FORCE_INLINE uint32_t hash_pos(float x, float y, float z, float inv_cs, uint32_t mask) noexcept {
-      return hash_cell(fast_floor(x * inv_cs), fast_floor(y * inv_cs), fast_floor(z * inv_cs), mask);
-    }
-    template <typename RuleList, typename WorldType>
-    void query_parallel(WorldType& world, usize n, uint32_t table_mask, uint64_t live_arch_mask, const ArchSpan* spans, usize span_count) {
-      ZoneScopedN("SpatialGrid::query");
-      struct QueryJob {
-        const SpatialGrid* grid;
-        WorldType* world;
-        usize start, end;
-        uint32_t mask;
-        uint64_t live_mask;
-        uint64_t skip_mask;
-        const ArchSpan* spans;
-        usize span_count;
-        a_usize* pending;
-      };
-
-      constexpr static auto base_masks = CollisionPipeline::build_interaction_masks<RuleList, WorldType>();
-      uint32_t arch_counts[64]{};
-      for (usize si = 0; si < span_count; ++si) arch_counts[spans[si].arch_idx] = spans[si].count;
-
-      uint64_t skip_query_mask = 0;
-      for (usize i = 0; i < base_masks.size(); ++i) {
-        const uint64_t m = base_masks[i] & live_arch_mask;
-        if (m == 0) { skip_query_mask |= (1ull << i); continue; }
-        if ((m & (1ull << i)) == 0) {
-          bool all_partners_smaller = true;
-          for (usize j = 0; j < base_masks.size(); ++j) {
-            if ((m & (1ull << j)) != 0) {
-              if (arch_counts[j] > arch_counts[i] || (arch_counts[j] == arch_counts[i] && j < i)) {
-                all_partners_smaller = false;
-                break;
-              }
-            }
-          }
-          if (all_partners_smaller) skip_query_mask |= (1ull << i);
-        }
-      }
-
-      const usize chunk = std::max<usize>(256, align_up((n + 23) / 24, 16));
-      eastl::fixed_vector<QueryJob, 1024, true> jobs;
-      a_usize pending{0};
-
-      for (usize s = 0; s < n; s += chunk) {
-        jobs.push_back(QueryJob{this, &world, s, std::min(s + chunk, n), table_mask, live_arch_mask, skip_query_mask, spans, span_count, &pending});
-      }
-      pending.store(jobs.size(), mem_rlx);
-      core::JobQueue* q = core::tls_local_queue;
-
-      constexpr static int32_t kAllOffsets[27][3] = {
-        {0, 0, 0}, {1, 0, 0}, {-1, 1, 0}, {0, 1, 0}, {1, 1, 0},
-        {-1, -1, 1}, {0, -1, 1}, {1, -1, 1},
-        {-1, 0, 1}, {0, 0, 1}, {1, 0, 1},
-        {-1, 1, 1}, {0, 1, 1}, {1, 1, 1},
-        {-1, 0, 0}, {1, -1, 0}, {0, -1, 0}, {-1, -1, 0},
-        {-1, -1, -1}, {0, -1, -1}, {1, -1, -1},
-        {-1, 0, -1}, {0, 0, -1}, {1, 0, -1},
-        {-1, 1, -1}, {0, 1, -1}, {1, 1, -1}
-      };
-
-      auto run = +[](void* raw) {
-        ZoneScopedN("Grid::QueryChunk");
-        auto* j = static_cast<QueryJob*>(raw);
-        auto& out = j->world->collision_bucket().pairs;
-        const float* __restrict sx_arr = j->grid->sorted_x_.data();
-        const float* __restrict sy_arr = j->grid->sorted_y_.data();
-        const float* __restrict sz_arr = j->grid->sorted_z_.data();
-        const float* __restrict sr_arr = j->grid->sorted_r_.data();
-        const uint64_t* __restrict smeta_arr = j->grid->sorted_meta_.data();
-
-        const BucketSpan* __restrict buckets = j->grid->buckets_.data();
-        const float inv_cs = j->grid->inv_cell_size_;
-        const float half_cs = 0.5f * j->grid->cell_size_;
-        const uint32_t mask = j->mask;
-        const LargeProxy* __restrict large = j->grid->large_proxies_.data();
-        const usize large_count = j->grid->large_proxies_.size();
-
-        constexpr static auto base_masks = CollisionPipeline::build_interaction_masks<RuleList, WorldType>();
-        eastl::array<uint64_t, base_masks.size()> interact_masks{};
-        for (usize m = 0; m < base_masks.size(); ++m) interact_masks[m] = base_masks[m] & j->live_mask;
-
-        auto test_bucket = [&](
-          uint32_t idx_a, float ax, float ay, float az, float a_rad,
-          uint16_t a_arch, uint32_t a_row, uint64_t a_mask,
-          BucketSpan span, bool check_self_order, bool allow_unskipped_b
-        ) LAMBDA_FORCE_INLINE {
-          const uint32_t k_start = span.offset;
-          const uint32_t k_end = k_start + span.count;
-          uint32_t k = k_start;
-
-          auto emit_candidate = [&](uint32_t b_idx) LAMBDA_FORCE_INLINE {
-            const uint64_t b_meta = smeta_arr[b_idx];
-            const uint16_t b_arch = static_cast<uint16_t>(b_meta >> 32);
-            const uint64_t b_bit = 1ull << b_arch;
-            if ((a_mask & b_bit) == 0) return;
-
-            const bool b_is_skipped = (j->skip_mask & b_bit) != 0;
-            if (!b_is_skipped) {
-              if (!allow_unskipped_b) return;
-              if (check_self_order && b_idx <= idx_a) return;
-            }
-
-            const float rx = sx_arr[b_idx] - ax;
-            const float ry = sy_arr[b_idx] - ay;
-            const float rz = sz_arr[b_idx] - az;
-            const float rs = a_rad + sr_arr[b_idx];
-            out.push_back(CollisionPair{
-              a_arch,
-              b_arch,
-              a_row,
-              static_cast<uint32_t>(b_meta),
-              rx * rx + ry * ry + rz * rz,
-              rs});
-          };
+  void scan_radius_slice_simd(
+    const float* __restrict r_ptr,
+    uint32_t begin,
+    uint32_t end,
+    float cap,
+    float& out_max_normal,
+    bool& out_has_outlier
+  ) noexcept {
+    float max_norm = 0.0f;
+    float max_raw = 0.0f;
+    uint32_t i = begin;
 
 #if defined(__AVX2__)
-          const __m256 vax = _mm256_set1_ps(ax);
-          const __m256 vay = _mm256_set1_ps(ay);
-          const __m256 vaz = _mm256_set1_ps(az);
-          const __m256 var = _mm256_set1_ps(a_rad);
+    const __m256 v_cap = _mm256_set1_ps(cap);
+    __m256 v_max_norm = _mm256_setzero_ps();
+    __m256 v_max_raw = _mm256_setzero_ps();
 
-          for (; k < k_end; k += 8) {
-            const __m256 dx = _mm256_sub_ps(_mm256_loadu_ps(sx_arr + k), vax);
-            const __m256 dy = _mm256_sub_ps(_mm256_loadu_ps(sy_arr + k), vay);
-            const __m256 dz = _mm256_sub_ps(_mm256_loadu_ps(sz_arr + k), vaz);
-            const __m256 r_sum = _mm256_add_ps(_mm256_loadu_ps(sr_arr + k), var);
+    for (; i + 8 <= end; i += 8) {
+      __m256 v = _mm256_loadu_ps(r_ptr + i);
+      v_max_raw = _mm256_max_ps(v_max_raw, v);
+      __m256 mask = _mm256_cmp_ps(v, v_cap, _CMP_LE_OQ);
+      __m256 clamped = _mm256_and_ps(v, mask);
+      v_max_norm = _mm256_max_ps(v_max_norm, clamped);
+    }
 
-            const __m256 d2 = _mm256_add_ps(
-              _mm256_mul_ps(dx, dx),
-              _mm256_add_ps(_mm256_mul_ps(dy, dy), _mm256_mul_ps(dz, dz))
-            );
-            const __m256 r2 = _mm256_mul_ps(r_sum, r_sum);
-            uint32_t hit_mask = static_cast<uint32_t>(_mm256_movemask_ps(_mm256_cmp_ps(d2, r2, _CMP_LE_OQ)));
-
-            const uint32_t rem = k_end - k;
-            if (rem < 8u) hit_mask &= ((1u << rem) - 1u);
-
-            while (hit_mask != 0) [[unlikely]] {
-              const uint32_t lane = static_cast<uint32_t>(std::countr_zero(hit_mask));
-              hit_mask &= (hit_mask - 1u);
-              emit_candidate(k + lane);
-            }
-          }
+    alignas(32) float tmp_norm[8], tmp_raw[8];
+    _mm256_store_ps(tmp_norm, v_max_norm);
+    _mm256_store_ps(tmp_raw, v_max_raw);
+    for (int k = 0; k < 8; ++k) {
+      max_norm = tmp_norm[k] > max_norm ? tmp_norm[k] : max_norm;
+      max_raw  = tmp_raw[k]  > max_raw  ? tmp_raw[k]  : max_raw;
+    }
 
 #elif defined(__SSE2__) || defined(_M_X64)
-          const __m128 vax = _mm_set1_ps(ax);
-          const __m128 vay = _mm_set1_ps(ay);
-          const __m128 vaz = _mm_set1_ps(az);
-          const __m128 var = _mm_set1_ps(a_rad);
+    const __m128 v_cap = _mm_set1_ps(cap);
+    __m128 v_max_norm = _mm_setzero_ps();
+    __m128 v_max_raw = _mm_setzero_ps();
 
-          for (; k < k_end; k += 4) {
-            const __m128 dx = _mm_sub_ps(_mm_loadu_ps(sx_arr + k), vax);
-            const __m128 dy = _mm_sub_ps(_mm_loadu_ps(sy_arr + k), vay);
-            const __m128 dz = _mm_sub_ps(_mm_loadu_ps(sz_arr + k), vaz);
-            const __m128 r_sum = _mm_add_ps(_mm_loadu_ps(sr_arr + k), var);
+    for (; i + 4 <= end; i += 4) {
+      __m128 v = _mm_loadu_ps(r_ptr + i);
+      v_max_raw = _mm_max_ps(v_max_raw, v);
+      __m128 mask = _mm_cmple_ps(v, v_cap);
+      __m128 clamped = _mm_and_ps(v, mask);
+      v_max_norm = _mm_max_ps(v_max_norm, clamped);
+    }
 
-            const __m128 d2 = _mm_add_ps(
-              _mm_mul_ps(dx, dx),
-              _mm_add_ps(_mm_mul_ps(dy, dy), _mm_mul_ps(dz, dz))
-            );
-            const __m128 r2 = _mm_mul_ps(r_sum, r_sum);
-            uint32_t hit_mask = static_cast<uint32_t>(_mm_movemask_ps(_mm_cmple_ps(d2, r2)));
-
-            const uint32_t rem = k_end - k;
-            if (rem < 4u) hit_mask &= ((1u << rem) - 1u);
-
-            while (hit_mask != 0) [[unlikely]] {
-              const uint32_t lane = static_cast<uint32_t>(std::countr_zero(hit_mask));
-              hit_mask &= (hit_mask - 1u);
-              emit_candidate(k + lane);
-            }
-          }
+    alignas(16) float tmp_norm[4], tmp_raw[4];
+    _mm_store_ps(tmp_norm, v_max_norm);
+    _mm_store_ps(tmp_raw, v_max_raw);
+    for (int k = 0; k < 4; ++k) {
+      max_norm = tmp_norm[k] > max_norm ? tmp_norm[k] : max_norm;
+      max_raw  = tmp_raw[k]  > max_raw  ? tmp_raw[k]  : max_raw;
+    }
 
 #elif defined(__ARM_NEON) || defined(__aarch64__)
-          const float32x4_t vax = vdupq_n_f32(ax);
-          const float32x4_t vay = vdupq_n_f32(ay);
-          const float32x4_t vaz = vdupq_n_f32(az);
-          const float32x4_t var = vdupq_n_f32(a_rad);
-          static constexpr uint32_t kLaneBits[4] = {1u, 2u, 4u, 8u};
-          const uint32x4_t vbits = vld1q_u32(kLaneBits);
+    const float32x4_t v_cap = vdupq_n_f32(cap);
+    const float32x4_t v_zero = vdupq_n_f32(0.0f);
+    float32x4_t v_max_norm = v_zero;
+    float32x4_t v_max_raw = v_zero;
 
-          for (; k < k_end; k += 4) {
-            const float32x4_t dx = vsubq_f32(vld1q_f32(sx_arr + k), vax);
-            const float32x4_t dy = vsubq_f32(vld1q_f32(sy_arr + k), vay);
-            const float32x4_t dz = vsubq_f32(vld1q_f32(sz_arr + k), vaz);
-            const float32x4_t r_sum = vaddq_f32(vld1q_f32(sr_arr + k), var);
+    for (; i + 4 <= end; i += 4) {
+      float32x4_t v = vld1q_f32(r_ptr + i);
+      v_max_raw = vmaxq_f32(v_max_raw, v);
+      uint32x4_t mask = vcleq_f32(v, v_cap);
+      float32x4_t clamped = vbslq_f32(mask, v, v_zero);
+      v_max_norm = vmaxq_f32(v_max_norm, clamped);
+    }
 
-            float32x4_t d2 = vmulq_f32(dx, dx);
-            d2 = vmlaq_f32(d2, dy, dy);
-            d2 = vmlaq_f32(d2, dz, dz);
-            const float32x4_t r2 = vmulq_f32(r_sum, r_sum);
-
-            const uint32x4_t cmp = vcleq_f32(d2, r2);
-            uint32_t hit_mask = vaddvq_u32(vandq_u32(cmp, vbits));
-
-            const uint32_t rem = k_end - k;
-            if (rem < 4u) hit_mask &= ((1u << rem) - 1u);
-
-            while (hit_mask != 0) [[unlikely]] {
-              const uint32_t lane = static_cast<uint32_t>(std::countr_zero(hit_mask));
-              hit_mask &= (hit_mask - 1u);
-              emit_candidate(k + lane);
-            }
-          }
-
-#else
-          for (; k < k_end; ++k) {
-            const float r_sum = a_rad + sr_arr[k];
-            const float rx = sx_arr[k] - ax, ry = sy_arr[k] - ay, rz = sz_arr[k] - az;
-            if (std::abs(rx) > r_sum || std::abs(ry) > r_sum || std::abs(rz) > r_sum) continue;
-            if (rx * rx + ry * ry + rz * rz <= r_sum * r_sum) {
-              emit_candidate(k);
-            }
-          }
+    max_norm = std::max(max_norm, vmaxvq_f32(v_max_norm));
+    max_raw  = std::max(max_raw,  vmaxvq_f32(v_max_raw));
 #endif
-        };
 
-        for (usize i = j->start; i < j->end; ++i) {
-          const uint64_t a_meta = smeta_arr[i];
-          const uint16_t a_arch = static_cast<uint16_t>(a_meta >> 32);
-          const uint64_t a_bit = 1ull << a_arch;
-          const bool a_is_skipped = (j->skip_mask & a_bit) != 0;
-          const uint64_t a_mask = interact_masks[a_arch];
-          const float ax = sx_arr[i], ay = sy_arr[i], az = sz_arr[i];
-          const float a_rad = sr_arr[i];
-          const uint32_t a_row = static_cast<uint32_t>(a_meta);
+    for (; i < end; ++i) {
+      const float rad = r_ptr[i];
+      max_raw = rad > max_raw ? rad : max_raw;
+      const float masked = (rad <= cap) ? rad : 0.0f;
+      max_norm = masked > max_norm ? masked : max_norm;
+    }
 
-          if (!a_is_skipped) {
-            const float gx = ax * inv_cs;
-            const float gy = ay * inv_cs;
-            const float gz = az * inv_cs;
-            const int32_t cx = fast_floor(gx);
-            const int32_t cy = fast_floor(gy);
-            const int32_t cz = fast_floor(gz);
+    out_max_normal = max_norm > out_max_normal ? max_norm : out_max_normal;
+    if (max_raw > cap) out_has_outlier = true;
+  }
 
-            if (a_rad + j->grid->max_normal_radius_ <= half_cs) {
-              const int32_t sx = ((gx - static_cast<float>(cx)) >= 0.5f) ? 1 : -1;
-              const int32_t sy = ((gy - static_cast<float>(cy)) >= 0.5f) ? 1 : -1;
-              const int32_t sz = ((gz - static_cast<float>(cz)) >= 0.5f) ? 1 : -1;
+  template <typename JobVec, typename Fn>
+  void dispatch_and_wait(core::JobQueue* q, JobVec& jobs, Fn run_fn, a_usize& pending) {
+    pending.store(jobs.size(), mem_rlx);
+    for (auto& jd : jobs) {
+      if (!core::try_push_local_job(q, core::Job(run_fn, &jd))) [[unlikely]] {
+        run_fn(&jd);
+      }
+    }
+    core::notify_workers();
+    while (pending.load(mem_acq) > 0) {
+      if (auto job = core::try_pop_local_job(q)) {
+        job->execute();
+      } else {
+        core::cpu_pause();
+      }
+    }
+  }
 
-              const uint32_t mx[2] = {
-                part1by2(static_cast<uint32_t>(cx) & 0x3ffu),
-                part1by2(static_cast<uint32_t>(cx + sx) & 0x3ffu)
-              };
-              const uint32_t my[2] = {
-                part1by2(static_cast<uint32_t>(cy) & 0x3ffu) << 1,
-                part1by2(static_cast<uint32_t>(cy + sy) & 0x3ffu) << 1
-              };
-              const uint32_t mz[2] = {
-                part1by2(static_cast<uint32_t>(cz) & 0x3ffu) << 2,
-                part1by2(static_cast<uint32_t>(cz + sz) & 0x3ffu) << 2
-              };
+} // namespace
 
-              uint32_t oct_hashes[8];
-              for (uint32_t oct = 0; oct < 8; ++oct) {
-                uint32_t m = mx[oct & 1u] | my[(oct >> 1) & 1u] | mz[(oct >> 2) & 1u];
-                m ^= (m >> 17);
-                oct_hashes[oct] = m & mask;
-                prefetch_l1(&buckets[oct_hashes[oct]]);
-              }
+namespace ecs {
 
-              for (uint32_t oct = 0; oct < 8; ++oct) {
-                const BucketSpan span = buckets[oct_hashes[oct]];
-                if (span.count == 0) continue;
+  SpatialGrid::SpatialGrid(float min_cell_size)
+    : inv_cell_size_(1.0f / min_cell_size)
+    , min_cell_size_(min_cell_size)
+    , cell_size_(min_cell_size) {
+    counts_.resize(kMaxTableSize + 1, 0);
+    buckets_.resize(kMaxTableSize + 1, BucketSpan{0, 0});
+  }
 
-                const bool same_bucket = (oct == 0) && (i >= span.offset) && (i < span.offset + span.count);
-                test_bucket(static_cast<uint32_t>(i), ax, ay, az, a_rad, a_arch, a_row, a_mask, span, same_bucket, true);
-              }
-            } else {
-              const uint32_t max_dir = ((a_mask & j->skip_mask) != 0) ? 27u : 14u;
-              for (uint32_t dir = 0; dir < max_dir; ++dir) {
-                const uint32_t nh = hash_cell(
-                  cx + kAllOffsets[dir][0],
-                  cy + kAllOffsets[dir][1],
-                  cz + kAllOffsets[dir][2],
-                  mask
-                );
-                const BucketSpan span = buckets[nh];
-                if (span.count == 0) continue;
+  void SpatialGrid::build_grid_impl(
+    const ArchSpan* spans,
+    usize span_count,
+    usize total_n,
+    usize worker_count,
+    usize& out_normal_n,
+    uint32_t& out_table_mask
+  ) {
+    ZoneScopedN("SpatialGrid::build");
+    static_assert(sizeof(BoundingSphere) == sizeof(float), "BoundingSphere must be a tightly packed float for direct SIMD loads");
 
-                const bool same_bucket = (dir == 0) && (i >= span.offset) && (i < span.offset + span.count);
-                test_bucket(static_cast<uint32_t>(i), ax, ay, az, a_rad, a_arch, a_row, a_mask, span, same_bucket, dir < 14u);
-              }
-            }
+    const usize num_slices = std::min<usize>(worker_count, std::max<usize>(1, total_n / 4096));
+    const usize slice_len = align_up((total_n + num_slices - 1) / num_slices, 16);
+
+    const uint32_t target_buckets = std::clamp<uint32_t>(
+      static_cast<uint32_t>(std::bit_ceil(std::max<usize>(total_n, 1))),
+      1u << kMinTableBits,
+      kMaxTableSize
+    );
+    const uint32_t table_mask = target_buckets - 1u;
+
+    cached_hashes_.resize(total_n);
+    std::memset(counts_.data(), 0, (target_buckets + 1) * sizeof(uint32_t));
+
+    struct SliceJob {
+      SpatialGrid* grid;
+      const ArchSpan* spans;
+      usize span_count;
+      usize start;
+      usize end;
+      uint32_t mask;
+      float inv_cs;
+      float local_max_radius;
+      eastl::fixed_vector<LargeProxy, 32, true> local_large;
+      a_usize* pending;
+    };
+
+    eastl::fixed_vector<SliceJob, kMaxWorkers, true> slice_jobs;
+    a_usize pending{0};
+    for (usize s = 0; s < num_slices; ++s) {
+      const usize start = s * slice_len;
+      if (start >= total_n) break;
+      slice_jobs.push_back(SliceJob{
+        this, spans, span_count, start, std::min(start + slice_len, total_n),
+        table_mask, inv_cell_size_, 0.0f, {}, &pending
+      });
+    }
+    core::JobQueue* q = core::tls_local_queue;
+
+    // 1. Parallel SIMD radius scan + L2-resident atomic histogram
+    auto run_scan = +[](void* raw) {
+      ZoneScopedN("Grid::Scan");
+      auto* j = static_cast<SliceJob*>(raw);
+      j->local_large.clear();
+      float max_r = 0.0f;
+      uint32_t* __restrict counts = j->grid->counts_.data();
+      uint32_t* __restrict hashes = j->grid->cached_hashes_.data();
+      const float inv_cs = j->inv_cs;
+      const uint32_t mask = j->mask;
+
+      for (usize si = 0; si < j->span_count; ++si) {
+        const ArchSpan& sp = j->spans[si];
+        const usize sp_end = sp.base_offset + sp.count;
+        if (sp_end <= j->start || sp.base_offset >= j->end) continue;
+
+        const uint32_t r_begin = static_cast<uint32_t>(std::max(j->start, sp.base_offset) - sp.base_offset);
+        const uint32_t r_end   = static_cast<uint32_t>(std::min(j->end, sp_end) - sp.base_offset);
+
+        bool has_outlier = false;
+        scan_radius_slice_simd(
+          reinterpret_cast<const float*>(sp.pr), r_begin, r_end, kLargeRadiusCap, max_r, has_outlier
+        );
+
+        for (uint32_t r = r_begin; r < r_end; ++r) {
+          const float rad = sp.pr[r].radius;
+          if (rad > kLargeRadiusCap) [[unlikely]] {
+            hashes[sp.base_offset + r] = UINT32_MAX;
+            j->local_large.push_back(LargeProxy{sp.px[r], sp.py[r], sp.pz[r], rad, r, sp.arch_idx});
+            continue;
           }
-
-          for (usize li = 0; li < large_count; ++li) {
-            const LargeProxy& b = large[li];
-            if ((a_mask & (1ull << b.arch_idx)) == 0) continue;
-
-            const float r_sum = a_rad + b.radius;
-            const float rx = b.x - ax, ry = b.y - ay, rz = b.z - az;
-            if (std::abs(rx) > r_sum || std::abs(ry) > r_sum || std::abs(rz) > r_sum) continue;
-
-            const float d2 = rx * rx + ry * ry + rz * rz;
-            if (d2 <= r_sum * r_sum) {
-              out.push_back(CollisionPair{a_arch, b.arch_idx, a_row, b.row, d2, r_sum});
-            }
-          }
+          const uint32_t h = hash_pos(sp.px[r], sp.py[r], sp.pz[r], inv_cs, mask);
+          hashes[sp.base_offset + r] = h;
+          std::atomic_ref<uint32_t>(counts[h]).fetch_add(1, mem_rlx);
         }
+      }
+      j->local_max_radius = max_r;
+      j->pending->fetch_sub(1, mem_rel);
+    };
+    dispatch_and_wait(q, slice_jobs, run_scan, pending);
 
-        if (j->start == 0 && large_count > 1) {
-          for (usize li = 0; li < large_count; ++li) {
-            const LargeProxy& a = large[li];
-            const uint64_t a_mask = interact_masks[a.arch_idx];
-            for (usize lj = li + 1; lj < large_count; ++lj) {
-              const LargeProxy& b = large[lj];
-              if ((a_mask & (1ull << b.arch_idx)) == 0) continue;
+    // 2. Finalize cell_size_ & merge outliers (re-hash only if cell_size_ changed)
+    float global_max_r = 0.0f;
+    large_proxies_.clear();
+    for (const auto& sj : slice_jobs) {
+      global_max_r = std::max(global_max_r, sj.local_max_radius);
+      large_proxies_.insert(large_proxies_.end(), sj.local_large.begin(), sj.local_large.end());
+    }
+    max_normal_radius_ = global_max_r;
 
-              const float r_sum = a.radius + b.radius;
-              const float rx = b.x - a.x, ry = b.y - a.y, rz = b.z - a.z;
-              if (std::abs(rx) > r_sum || std::abs(ry) > r_sum || std::abs(rz) > r_sum) continue;
+    const float new_cell_size = std::clamp(2.0f * global_max_r, min_cell_size_, 2.0f * kLargeRadiusCap);
+    const usize normal_n = total_n - large_proxies_.size();
+    sorted_x_.resize(normal_n + 8);
+    sorted_y_.resize(normal_n + 8);
+    sorted_z_.resize(normal_n + 8);
+    sorted_r_.resize(normal_n + 8);
+    sorted_meta_.resize(normal_n);
+    for (usize p = 0; p < 8; ++p) {
+      sorted_x_[normal_n + p] = sorted_y_[normal_n + p] = sorted_z_[normal_n + p] = 1e30f;
+      sorted_r_[normal_n + p] = 0.0f;
+    }
 
-              const float d2 = rx * rx + ry * ry + rz * rz;
-              if (d2 <= r_sum * r_sum) {
-                out.push_back(CollisionPair{a.arch_idx, b.arch_idx, a.row, b.row, d2, r_sum});
-              }
-            }
-          }
-        }
-
-        j->pending->fetch_sub(1, mem_rel);
-      };
-
-      for (auto& jd : jobs) if (!core::try_push_local_job(q, core::Job(run, &jd))) [[unlikely]] run(&jd);
-      core::notify_workers();
-      while (pending.load(mem_acq) > 0) {
-        if (auto job = core::try_pop_local_job(q)) job->execute(); else core::cpu_pause();
+    if (new_cell_size != cell_size_) [[unlikely]] {
+      cell_size_ = new_cell_size;
+      inv_cell_size_ = 1.0f / cell_size_;
+      std::memset(counts_.data(), 0, (target_buckets + 1) * sizeof(uint32_t));
+      for (auto& sj : slice_jobs) sj.inv_cs = inv_cell_size_;
+      dispatch_and_wait(q, slice_jobs, run_scan, pending);
+      large_proxies_.clear();
+      for (const auto& sj : slice_jobs) {
+        large_proxies_.insert(large_proxies_.end(), sj.local_large.begin(), sj.local_large.end());
       }
     }
 
-  float inv_cell_size_;
-  float min_cell_size_;
-  float cell_size_;
-  float max_normal_radius_ = 0.0f;
-  eastl::vector<LargeProxy> large_proxies_;
-  eastl::vector<uint32_t> counts_;
-  eastl::vector<uint32_t> cached_hashes_;
-  eastl::vector<BucketSpan> buckets_;
-  eastl::vector<float> sorted_x_;
-  eastl::vector<float> sorted_y_;
-  eastl::vector<float> sorted_z_;
-  eastl::vector<float> sorted_r_;
-  eastl::vector<uint64_t> sorted_meta_;
-  GridTimingStats stats_{};
-  };
+    // 3. Fast linear prefix sum over L2-resident counts_ (~0.08 ms)
+    uint32_t running = 0;
+    for (uint32_t b = 0; b < target_buckets; ++b) {
+      buckets_[b] = BucketSpan{running, 0};
+      running += counts_[b];
+    }
+    buckets_[target_buckets] = BucketSpan{running, 0};
+
+    // 4. Parallel direct scatter into sorted_
+    auto run_scatter = +[](void* raw) {
+      ZoneScopedN("Grid::Scatter");
+      auto* j = static_cast<SliceJob*>(raw);
+      BucketSpan* __restrict buckets = j->grid->buckets_.data();
+      const uint32_t* __restrict hashes = j->grid->cached_hashes_.data();
+      float* __restrict dst_x = j->grid->sorted_x_.data();
+      float* __restrict dst_y = j->grid->sorted_y_.data();
+      float* __restrict dst_z = j->grid->sorted_z_.data();
+      float* __restrict dst_r = j->grid->sorted_r_.data();
+      uint64_t* __restrict dst_meta = j->grid->sorted_meta_.data();
+
+      for (usize si = 0; si < j->span_count; ++si) {
+        const ArchSpan& sp = j->spans[si];
+        const usize sp_end = sp.base_offset + sp.count;
+        if (sp_end <= j->start || sp.base_offset >= j->end) continue;
+
+        const uint32_t r_begin = static_cast<uint32_t>(std::max(j->start, sp.base_offset) - sp.base_offset);
+        const uint32_t r_end   = static_cast<uint32_t>(std::min(j->end, sp_end) - sp.base_offset);
+
+        for (uint32_t r = r_begin; r < r_end; ++r) {
+          const uint32_t h = hashes[sp.base_offset + r];
+          if (h == UINT32_MAX) [[unlikely]] continue;
+          const uint32_t local_idx = std::atomic_ref<uint32_t>(buckets[h].count).fetch_add(1, mem_rlx);
+          const uint32_t dst_idx = buckets[h].offset + local_idx;
+          dst_x[dst_idx] = sp.px[r];
+          dst_y[dst_idx] = sp.py[r];
+          dst_z[dst_idx] = sp.pz[r];
+          dst_r[dst_idx] = sp.pr[r].radius;
+          dst_meta[dst_idx] = (static_cast<uint64_t>(sp.arch_idx) << 32) | static_cast<uint64_t>(r);
+        }
+      }
+      j->pending->fetch_sub(1, mem_rel);
+    };
+    dispatch_and_wait(q, slice_jobs, run_scatter, pending);
+
+    out_normal_n = normal_n;
+    out_table_mask = table_mask;
+  }
 
 } // namespace ecs

@@ -1,57 +1,44 @@
 module;
-#include "EASTL/vector.h"
-#include <cstddef>
 #include <cstdint>
-
-/**
- * Entity handles, archetype row locations, and intrusive free-list ID allocation.
- */
-export module entities;
+module entities;
 import aliases;
 
-export namespace ecs {
-  /**
-   * Lightweight numeric handle identifying an entity (`SIZE_MAX` denotes invalid).
-   */
-  struct Entity {
-    usize id = static_cast<usize>(-1);
-    constexpr operator usize() const { return id; }
-    constexpr bool is_valid() const { return id != static_cast<usize>(-1); }
-  };
+namespace ecs {
+  Entity EntityRegistry::next(uint32_t archetype_index, uint32_t row) {
+    ++alive_count_;
+    // reuse a freed slot if available before growing `locations_`
+    if (free_head_ != UINT32_MAX) [[likely]] {
+      uint32_t id = free_head_;
+      free_head_ = locations_[id].row; // pop next free slot from intrusive chain
+      locations_[id] = EntityLocation{archetype_index, row};
+      return Entity{id};
+    }
 
-  /**
-   * Maps an entity ID to its owning archetype table index and dense row offset.
-   * When freed, `archetype_index == UINT32_MAX` and `row` points to the next free ID.
-   */
-  struct EntityLocation {
-    uint32_t archetype_index = UINT32_MAX;
-    uint32_t row = UINT32_MAX;
-  };
+    usize id = next_id_++;
+    locations_.push_back(EntityLocation{archetype_index, row});
+    return Entity{id};
+  }
 
-  /**
-   * Allocates entity IDs and tracks their live `(archetype_index, row)` locations,
-   * recycling freed slots via an O(1) intrusive free list embedded in `locations_`.
-   */
-  struct EntityRegistry {
-    usize next_id_ = 0;
-    usize alive_count_ = 0;
-    uint32_t free_head_ = UINT32_MAX;
-    eastl::vector<EntityLocation> locations_;
+  const EntityLocation* EntityRegistry::get_location(Entity e) const {
+    if (e.id >= next_id_) [[unlikely]] return nullptr;
+    const auto& loc = locations_[e.id];
+    if (loc.archetype_index == UINT32_MAX) [[unlikely]] return nullptr;
+    return &loc;
+  }
 
-  public:
-    /** Allocates or recycles an `Entity` ID and records its initial archetype location. */
-    Entity next(uint32_t archetype_index, uint32_t row);
+  void EntityRegistry::update_row(Entity e, uint32_t new_row) {
+    if (e.id < next_id_ && locations_[e.id].archetype_index != UINT32_MAX) [[likely]] {
+      locations_[e.id].row = new_row;
+    }
+  }
 
-    /** Returns a pointer to `e`'s location, or `nullptr` if out-of-bounds or freed. */
-    const EntityLocation* get_location(Entity e) const;
+  bool EntityRegistry::free(Entity e) {
+    if (e.id >= next_id_ || locations_[e.id].archetype_index == UINT32_MAX) [[unlikely]] return false;
+    --alive_count_;
+    // embed the previous `free_head_` inside `row` so freed slots need zero extra storage
+    locations_[e.id] = EntityLocation{UINT32_MAX, free_head_};
+    free_head_ = static_cast<uint32_t>(e.id);
+    return true;
+  }
 
-    /** Updates `e`'s row offset in place (used after swap-and-pop compaction). */
-    void update_row(Entity e, uint32_t new_row);
-
-    /** Marks `e` as dead and pushes its slot onto the intrusive free list. */
-    bool free(Entity e);
-
-    /** Returns the number of currently alive entities. */
-    usize registered() const { return alive_count_; }
-  };
 } // namespace ecs

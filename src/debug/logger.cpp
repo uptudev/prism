@@ -1,108 +1,112 @@
 module;
-#include <cstdint>
+#include <cstring>
 #include <format>
+#include <iostream>
 #include <iterator>
 #include <string_view>
-#include <type_traits>
-#include <utility>
 
-/**
- * Buffered, allocation-free ANSI console logger built on `std::format`.
- */
-export module logger;
+#ifdef _WIN32
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+#endif
+
+#include <EASTL/array.h>
+
+module logger;
 import aliases;
 
-export namespace debug {
+namespace debug {
 
-  enum class LogLevel : uint8_t {
-    Info,
-    Warn,
-    Error,
-    Success,
-    Critical,
-    Debug,
-  };
+  /** Concrete `Logger` backed by a 1 KiB ring/chunk buffer writing to `std::cerr`. */
+  class LoggerImpl final : public Logger {
+    eastl::array<char, 1024> buffer;
+    usize index = 0;
 
-  /**
-   * Buffered stderr logger interface.
-   *
-   * Formats strings and arguments directly into a fixed internal scratch buffer
-   * without heap allocations, flushing to `stderr` when full or on explicit `flush()`.
-   */
-  struct Logger {
+    /** Output iterator writing single characters directly into `LoggerImpl::buffer`. */
+    struct BufferOutIter {
+      using difference_type = std::ptrdiff_t;
+
+      LoggerImpl* self;
+
+      BufferOutIter& operator=(char c) {
+        if (self->index == self->buffer.size()) {
+          self->flush();
+        }
+        self->buffer[self->index++] = c;
+        return *this;
+      }
+
+      BufferOutIter& operator*() { return *this; }
+      BufferOutIter& operator++() { return *this; }
+      BufferOutIter operator++(int) { return *this; }
+    };
+
   public:
-    Logger() = default;
-    Logger(const Logger&) = delete;
-    Logger& operator=(const Logger&) = delete;
-    virtual ~Logger() = default;
-
-    /** Returns the process-wide singleton logger instance. */
-    static Logger& init();
-
-    template <std::convertible_to<std::string_view> T>
-    void push_str(T&& str) {
-      push_str_impl(std::string_view(std::forward<T>(str)));
+    LoggerImpl() {
+#ifdef _WIN32
+      // god I fucking hate powershell ruining my ANSI codes
+      if (HANDLE hErr = GetStdHandle(STD_ERROR_HANDLE); hErr != INVALID_HANDLE_VALUE) {
+        DWORD mode = 0;
+        if (GetConsoleMode(hErr, &mode)) {
+          SetConsoleMode(hErr, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+      }
+#endif
     }
+    ~LoggerImpl() override { flush(); }
 
-    /** Formats arguments into the buffer without a level prefix or trailing newline. */
-    template <typename... Args>
-    void log(std::format_string<Args...> fmt, Args&&... args) {
-      vformat_impl(fmt.get(), std::make_format_args(args...));
+    void new_line() override { push_str_impl("\n"); }
+
+    void flush() override {
+      if (index == 0) return;
+      std::cerr << std::string_view(buffer.data(), index);
+      index = 0;
     }
-
-    /** Formats arguments followed by a newline without a level prefix. */
-    template <typename... Args>
-    void logln(std::format_string<Args...> fmt, Args&&... args) {
-      vformat_impl(fmt.get(), std::make_format_args(args...));
-      new_line();
-    }
-
-    template <typename... Args>
-    Logger& info(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Info, fmt.get(), std::make_format_args(args...));
-    }
-
-    template <typename... Args>
-    Logger& warn(std::format_string<Args ...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Warn, fmt.get(), std::make_format_args(args...));
-    }
-
-    template <typename... Args>
-    Logger& error(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Error, fmt.get(), std::make_format_args(args...));
-    }
-
-    template <typename... Args>
-    Logger& success(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Success, fmt.get(), std::make_format_args(args...));
-    }
-
-    template <typename... Args>
-    Logger& critical(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Critical, fmt.get(), std::make_format_args(args...));
-    }
-
-    template <typename... Args>
-    Logger& debug(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Debug, fmt.get(), std::make_format_args(args...));
-    }
-
-    virtual void new_line() = 0;
-    virtual void flush() = 0;
 
   protected:
-    virtual void begin_entry(LogLevel lvl) = 0;
-    virtual void end_entry() = 0;
-    virtual void push_str_impl(std::string_view str) = 0;
-    virtual void vformat_impl(std::string_view fmt, std::format_args args) = 0;
+    void begin_entry(LogLevel lvl) override {
+      switch (lvl) {
+        case LogLevel::Info:     push_str_impl("[\x1b[1;34m*\x1b[0m] \x1b[34m"); break;
+        case LogLevel::Warn:     push_str_impl("[\x1b[1;33m~\x1b[0m] \x1b[33m"); break;
+        case LogLevel::Error:    push_str_impl("[\x1b[1;31m!\x1b[0m] \x1b[1;31m"); break;
+        case LogLevel::Success:  push_str_impl("[\x1b[1;32m+\x1b[0m] \x1b[1;32m"); break;
+        case LogLevel::Critical: push_str_impl("[\x1b[1;41;97m%\x1b[0m] \x1b[1;41;97m"); break;
+        case LogLevel::Debug:    push_str_impl("[\x1b[1;95m?\x1b[0m] \x1b[95m"); break;
+      }
+    }
 
-  private:
-    Logger& print_leveled(LogLevel lvl, std::string_view fmt, std::format_args args) {
-      begin_entry(lvl);
-      vformat_impl(fmt, args);
-      end_entry();
-      return *this;
+    void end_entry() override {
+      push_str_impl("\x1b[0m\n");
+    }
+
+    void push_str_impl(std::string_view str) override {
+      // chunk-copy until `str` is drained, flushing whenever the 1 KiB buffer fills
+      while (!str.empty()) {
+        const usize remaining = buffer.size() - index;
+        if (remaining == 0) {
+          flush();
+          continue;
+        }
+        const usize to_copy = str.size() < remaining ? str.size() : remaining;
+        std::memcpy(buffer.data() + index, str.data(), to_copy);
+        index += to_copy;
+        str.remove_prefix(to_copy);
+      }
+    }
+
+    void vformat_impl(std::string_view fmt, std::format_args args) override {
+      std::vformat_to(BufferOutIter{this}, fmt, args);
     }
   };
 
-} // export namespace debug
+  Logger& Logger::init() {
+    static LoggerImpl instance;
+    return instance;
+  }
+
+} // namespace debug
