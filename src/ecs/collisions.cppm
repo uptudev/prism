@@ -154,7 +154,6 @@ export namespace ecs {
       }(RuleList{});
     }
 
-  private:
     template <CollisionRule Rule, typename WorldType, usize I, usize J>
     static consteval auto make_eval_cell() noexcept {
       using ArchTuple = typename WorldType::ArchetypeTuple;
@@ -197,6 +196,7 @@ export namespace ecs {
       }
     }
 
+  private:
     template <CollisionRule Rule, typename WorldType>
     static void accumulate_rule(WorldType& world) {
       ZoneScopedN("CollisionPipeline::accumulate");
@@ -522,8 +522,12 @@ export namespace ecs {
         }
       }
 
-      const usize chunk =
-        eastl::max<usize>(256, align_up((n + 23) / 24, 16));
+      const usize target_slices =
+        eastl::max<usize>(1, world.worker_count() * 2);
+      const usize chunk = eastl::max<usize>(
+        256,
+        align_up((n + target_slices - 1) / target_slices, 16)
+      );
       eastl::fixed_vector<QueryJob, 1024, true> jobs;
       a_usize pending{0};
 
@@ -557,7 +561,6 @@ export namespace ecs {
       auto run = +[](void* raw) {
         ZoneScopedN("Grid::QueryChunk");
         auto* j = static_cast<QueryJob*>(raw);
-        auto& out = j->world->collision_bucket().pairs;
         const float* __restrict sx_arr = j->grid->sorted_x_.data();
         const float* __restrict sy_arr = j->grid->sorted_y_.data();
         const float* __restrict sz_arr = j->grid->sorted_z_.data();
@@ -577,6 +580,64 @@ export namespace ecs {
         for (usize m = 0; m < BASE_MASKS.size(); ++m) {
           interact_masks[m] = BASE_MASKS[m] & j->live_mask;
         }
+
+        auto eval_pair = [&](
+          uint16_t a_arch,
+          uint16_t b_arch,
+          uint32_t a_row,
+          uint32_t b_row,
+          float d2,
+          float r_sum
+        ) LAMBDA_FORCE_INLINE {
+          if constexpr (!eastl::is_void_v<RuleList>) {
+            const ContactInfo info{d2, r_sum};
+            [&]<CollisionRule... Rules>(gen::List<Rules...>) LAMBDA_FORCE_INLINE {
+              auto dispatch_rule = [&]<CollisionRule R>() LAMBDA_FORCE_INLINE {
+                using ArchTuple = typename WorldType::ArchetypeTuple;
+                constexpr usize K = eastl::tuple_size_v<ArchTuple>;
+                using EvalFn = void (*)(
+                  WorldType&, const ContactInfo&, uint32_t, uint32_t
+                );
+                static constexpr auto TABLE =
+                  []<usize... Is>(eastl::index_sequence<Is...>) {
+                    return eastl::array<eastl::array<EvalFn, K>, K>{
+                      []<usize I, usize... Js>(
+                        eastl::integral_constant<usize, I>,
+                        eastl::index_sequence<Js...>
+                      ) {
+                        return eastl::array<EvalFn, K>{
+                          CollisionPipeline::make_eval_cell<
+                            R, WorldType, I, Js
+                          >()...
+                        };
+                      }(
+                        eastl::integral_constant<usize, Is>{},
+                        eastl::make_index_sequence<K>{}
+                      )...
+                    };
+                  }(eastl::make_index_sequence<K>());
+
+                constexpr bool ASYMMETRIC =
+                  !eastl::is_same_v<
+                    typename R::SelfRead, typename R::OtherRead
+                  > ||
+                  !eastl::is_same_v<
+                    typename R::SelfAccum, typename R::OtherAccum
+                  >;
+
+                if (auto fn = TABLE[a_arch][b_arch]) {
+                  fn(*j->world, info, a_row, b_row);
+                }
+                if constexpr (ASYMMETRIC) {
+                  if (auto fn = TABLE[b_arch][a_arch]) {
+                    fn(*j->world, info, b_row, a_row);
+                  }
+                }
+              };
+              (dispatch_rule.template operator()<Rules>(), ...);
+            }(RuleList{});
+          }
+        };
 
         auto test_bucket = [&](
           uint32_t idx_a,
@@ -611,14 +672,14 @@ export namespace ecs {
             const float ry = sy_arr[b_idx] - ay;
             const float rz = sz_arr[b_idx] - az;
             const float rs = a_rad + sr_arr[b_idx];
-            out.push_back(CollisionPair{
+            eval_pair(
               a_arch,
               b_arch,
               a_row,
               static_cast<uint32_t>(b_meta),
               rx * rx + ry * ry + rz * rz,
               rs
-            });
+            );
           };
 #if defined(__AVX2__)
           const __m256 vax = _mm256_set1_ps(ax);
@@ -860,9 +921,7 @@ export namespace ecs {
 
             const float d2 = rx * rx + ry * ry + rz * rz;
             if (d2 <= r_sum * r_sum) {
-              out.push_back(
-                CollisionPair{a_arch, b.arch_idx, a_row, b.row, d2, r_sum}
-              );
+              eval_pair(a_arch, b.arch_idx, a_row, b.row, d2, r_sum);
             }
           }
         }
@@ -889,9 +948,7 @@ export namespace ecs {
 
               const float d2 = rx * rx + ry * ry + rz * rz;
               if (d2 <= r_sum * r_sum) {
-                out.push_back(
-                  CollisionPair{a.arch_idx, b.arch_idx, a.row, b.row, d2, r_sum}
-                );
+                eval_pair(a.arch_idx, b.arch_idx, a.row, b.row, d2, r_sum);
               }
             }
           }

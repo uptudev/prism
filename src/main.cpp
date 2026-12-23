@@ -45,7 +45,6 @@ int main() {
       ecs::Pipeline::run_par<ecs::systems::PrePhysicsSystems>(w, fixed_dt);
       w.resource<ecs::SpatialGrid>()
         .rebuild_and_query<ecs::systems::CollisionRules>(w);
-      ecs::CollisionPipeline::accumulate<ecs::systems::CollisionRules>(w);
 
       // Consume latched edge-triggered inputs at the end of each fixed substep
       w.resource<platform::InputState>().consume_fixed_step();

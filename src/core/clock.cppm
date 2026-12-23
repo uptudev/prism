@@ -70,7 +70,7 @@ export namespace core {
     /// Creates an owned frame pacer instance.
     [[nodiscard]] static eastl::unique_ptr<FramePacer> create(
       uint32_t target_fps = 120,
-      float max_dt = 0.12f
+      float max_dt = 0.0334f
     );
 
     /**
@@ -92,7 +92,7 @@ export namespace core {
     /// Drains the timestep accumulator, counting fixed steps taken.
     [[nodiscard]] bool pop_fixed_step(
       float fixed_dt,
-      uint32_t max_steps = 8
+      uint32_t max_steps = 1
     ) noexcept {
       return do_pop_fixed_step(fixed_dt, max_steps);
     }

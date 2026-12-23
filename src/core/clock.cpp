@@ -105,14 +105,14 @@ namespace core {
       uint32_t max_steps
     ) noexcept override {
       stats_.fixed_dt = fixed_dt;
+      const float max_backlog = fixed_dt * static_cast<float>(max_steps);
+      if (accumulator_ > max_backlog) {
+        accumulator_ = max_backlog;
+      }
       if (accumulator_ >= fixed_dt && stats_.fixed_steps < max_steps) {
         accumulator_ -= fixed_dt;
         ++stats_.fixed_steps;
         return true;
-      }
-      if (stats_.fixed_steps >= max_steps) {
-        // Spiral-of-death guard: discard excess backlog
-        accumulator_ = 0.0f;
       }
       stats_.alpha = (fixed_dt > 0.0f) ? (accumulator_ / fixed_dt) : 0.0f;
       return false;
