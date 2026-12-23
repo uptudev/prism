@@ -66,6 +66,10 @@ gives every worker a cache-line-isolated write buffer swapped at `world.flush()`
 * **Deferred Commands & Eager References:** `ecs::Commands` routes deferred `spawn`, 
 `destroy`, and `bind_ref` operations through `EventQueue`s, flushing in batch 
 while clearing `ecs::EntityRef` fields via `BackRefTable` when targets die.
+* **NVI Runtime Boundaries & EASTL-First:** Runtime engine subsystems (`Window`, 
+`GpuDevice`, `ThreadPool`, `Logger`, `FramePacer`, `GameRunner`) use the 
+Non-Virtual Interface (NVI) pattern with explicit dependency injection and `eastl::unique_ptr` 
+ownership.
 
 
 ## Quick Example
@@ -116,7 +120,14 @@ struct DeathSystem {
   READS(Health)
   WRITES()
   WRITES_EVENT(EntityDiedEvent)
-  NO_VEC DO(ecs::Commands cmd, ecs::Entity entity, const Health& hp, ecs::EventWriter<EntityDiedEvent> died, float) {
+  NO_VEC
+  DO(
+    ecs::Commands cmd,
+    ecs::Entity entity,
+    const Health& hp,
+    ecs::EventWriter<EntityDiedEvent> died,
+    float
+  ) {
     if (hp.hp == 0) [[unlikely]] {
       cmd.destroy(entity);
       died.send(EntityDiedEvent{entity});
@@ -163,10 +174,11 @@ int main() {
 
 ### Compile-Time Aggregate Reflection (`generics`, `archetypes`)
 * **Arity Probing (`FieldCount<T>`)**: Uses C++20 SFINAE brace-initialization (`T{AnyField{}...}`) 
-to deduce field counts while guarding against nested aggregate brace-elision via `!std::is_aggregate_v`.
+to deduce field counts while guarding against nested aggregate brace-elision via 
+`!eastl::is_aggregate_v` and C++20 concepts (`ReflectableAggregate`, `Component`).
 * **Structured-Binding Dispersion (`AggregateTraits<T, N>`)**: Unpacks up to 32 fields 
 via structured bindings into `eastl::tie` reference tuples to generate parallel `eastl::vector` columns.
-* **Zero-Byte Tags**: 0-field structs specialize to `ComponentStorage<T, true>` 
+* **Zero-Byte Tags**: 0-field structs constrain on `TagComponent` (`ComponentStorage<TagComponent T>`) 
 and inherit privately inside `ArchetypeStorage` via Empty Base Optimization (EBO).
 
 ### Stage Graph & Zero-Copy SIMD Views (`view`, `pipelines`)
@@ -223,34 +235,40 @@ cmake --build build
 
 ``` text
 src/
-├── main.cc                  # Simulation & spatial broadphase stress test
-├── allocator.cc             # Global snmalloc overrides for EASTL / C++ runtime
+├── main.cpp                    # Simulation & spatial broadphase stress test
 ├── core/
-│   ├── mod.cpp              # Core module aggregator
-│   ├── aliases.cpp          # Primitive type & atomic/memory-order aliases
-│   ├── assets.cpp           # Stores typed, thread-safe generational pools indexed by handle
-│   ├── clock.cpp / .cc      # FrameTimer, hybrid sleep/spin FramePacer, & fixed-dt accumulator
-│   ├── game.cpp / .cc       # Game<WorldType> loop & GameRunner sync barriers
-│   ├── macros.hpp           # Cross-compiler force-inline & loop vectorization macros
-│   ├── rng.cpp              # SplitMix64 + xoshiro256** per-worker PRNG pool
-│   └── thread_pool.cpp/.cc  # Chase-Lev work-stealing deque & ThreadPool
+│   ├── mod.cppm                # Core module aggregator
+│   ├── aliases.cppm            # Primitive type, EASTL Option, & memory-order aliases
+│   ├── allocator.cpp           # Global snmalloc overrides for EASTL / C++ runtime
+│   ├── assets.cppm             # Typed generational asset pools & async ThreadPool loader
+│   ├── clock.cppm / .cpp       # NVI FrameTimer, hybrid sleep/spin FramePacer, & fixed-dt accumulator
+│   ├── game.cppm / .cpp        # Game<WorldType> fluent builder & NVI GameRunner sync barriers
+│   ├── macros.hpp              # Cross-compiler force-inline, loop vectorization macros, & DSL macros
+│   ├── rng.cppm                # SplitMix64 + xoshiro256** per-worker PRNG pool
+│   └── thread_pool.cppm/.cpp   # Chase-Lev work-stealing deque & NVI ThreadPool
 ├── debug/
-│   ├── mod.cpp              # Debug module aggregator
-│   └── logger.cpp / .cc     # Allocation-free ANSI stderr logger
-└── ecs/
-    ├── mod.cpp              # ECS module aggregator
-    ├── generics.cpp         # Compile-time type lists & 32-field aggregate reflection
-    ├── entities.cpp / .cc   # Entity IDs & intrusive free-list EntityRegistry
-    ├── archetypes.cpp       # SoA ComponentStorage & Archetype<Cs...>
-    ├── components.cpp       # Component structs & entity archetypes
-    ├── refs.cpp             # EntityRef handles & open-addressed BackRefTable
-    ├── events.cpp           # Lock-free per-worker double-buffered EventQueue
-    ├── commands.cpp         # Event-backed Commands & WorldTable dispatch
-    ├── view.cpp             # Filtered synchronous & parallel archetype query views
-    ├── world.cpp            # World<Archetypes...>, resources, & batch flush routines
-    ├── pipelines.cpp        # Compile-time stage graph & Pipeline unroller
-    ├── collisions.cpp / .cc # Parallel Morton spatial hash grid & CollisionPipeline
-    └── system.cpp           # Physics, collision rules, & cleanup systems
+│   ├── mod.cppm                # Debug module aggregator
+│   └── logger.cppm / .cpp      # Allocation-free NVI ANSI stderr logger
+├── ecs/
+│   ├── mod.cppm                # ECS module aggregator
+│   ├── generics.cppm           # Compile-time type lists & 32-field aggregate reflection
+│   ├── entities.cppm / .cpp    # Entity IDs & intrusive free-list EntityRegistry
+│   ├── archetypes.cppm         # SoA ComponentStorage & Archetype<Cs...>
+│   ├── components.cppm         # Component structs & entity archetypes
+│   ├── refs.cppm               # EntityRef handles & open-addressed BackRefTable
+│   ├── events.cppm             # Lock-free per-worker double-buffered EventQueue
+│   ├── commands.cppm           # Event-backed Commands & WorldTable dispatch
+│   ├── view.cppm               # Filtered synchronous & parallel archetype query views
+│   ├── world.cppm              # World<Archetypes...>, resources, & batch flush routines
+│   ├── pipelines.cppm          # Compile-time stage graph & Pipeline unroller
+│   ├── collisions.cppm / .cpp  # Parallel Morton spatial hash grid & CollisionPipeline
+│   └── systems.cppm            # Physics, player controller, collision rules, & cleanup systems
+├── platform/
+│   ├── mod.cppm                # Platform module aggregator
+│   └── window.cppm / .cpp      # NVI SDL3 window & frame/fixed-step InputState
+└── render/
+    ├── mod.cppm                # Render module aggregator
+    └── gpu.cppm / .cpp         # NVI SDL_GPU device & instanced SoA renderer
 ```
 
 ## Roadmap / TODOs
@@ -294,6 +312,8 @@ or 2D/3D BVH rebuilt in parallel each physics step to avoid O(N²) collision che
 or dirty-flagged transform propagation pass for attached hitboxes, weapons, and 
 camera rigs.
 - [x] **Windowing & input layer:** Integrate SDL3.
+- [x] **First-person player controller:** Entity-backed `CameraLook` component with
+WASD + mouse look using relative cursor capture.
 - [x] **Rendering backend:** Bring up a minimal Vulkan / D3D12 or WebGPU renderer 
 driven by a `RenderSystem` querying `Position` + mesh/sprite components.
 - [ ] **Audio engine (`miniaudio` / XAudio2):** Lock-free command queue fed by 
