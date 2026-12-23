@@ -1,31 +1,43 @@
-/*
+module;
+#include <atomic>
+#include <cstddef>
+
+#include <EASTL/optional.h>
+
+/**
  * aliases
  *
  * This module makes my life a little easier by implementing common stdlib
  * types as global aliases, in the same vein as Rust does.
  */
-module;
-#include <atomic>
-#include <cstddef>
-#include <optional>
-
 export module aliases;
-// shortened aliases to platform-specific index types
+
+/// Unsigned pointer-sized integer for indexing and sizes
 export using usize = std::size_t;
+/// Atomic unsigned pointer-sized integer
 export using a_usize = std::atomic_size_t;
 
-// Rust-like Option wrapper style
+/// Rust-like Option wrapper backed by ``EASTL::optional``
 export template <typename T>
-using Option = std::optional<T>;
+using Option = eastl::optional<T>;
+
 struct NoneType {
-  template <typename T> constexpr operator std::optional<T>() const noexcept {
-    return std::nullopt;
+  template <typename T>
+  [[nodiscard]] constexpr operator eastl::optional<T>() const noexcept {
+    return eastl::nullopt;
   }
 };
-export inline constexpr NoneType None;
 
-// memory order shorthands
-export std::memory_order mem_acq = std::memory_order_acquire;
-export std::memory_order mem_rel = std::memory_order_release;
-export std::memory_order mem_rlx = std::memory_order_relaxed;
-export std::memory_order mem_cst = std::memory_order_seq_cst;
+/// Sentinel value convertible to an empty `Option<T>`
+export inline constexpr NoneType NONE{};
+
+/* Memory order shorthands */
+
+/// Shorthand for `std::memory_order_acquire`
+export inline constexpr std::memory_order MEM_ACQ = std::memory_order_acquire;
+/// Shorthand for `std::memory_order_release`
+export inline constexpr std::memory_order MEM_REL = std::memory_order_release;
+/// Shorthand for `std::memory_order_relaxed`
+export inline constexpr std::memory_order MEM_RLX = std::memory_order_relaxed;
+/// Shorthand for `std::memory_order_seq_cst`
+export inline constexpr std::memory_order MEM_CST = std::memory_order_seq_cst;

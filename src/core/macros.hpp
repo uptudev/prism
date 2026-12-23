@@ -2,7 +2,7 @@
 
 #include <EABase/eabase.h>
 
-#define NO_VEC static constexpr bool kNoVectorize = true;
+#define NO_VEC static constexpr bool NO_VECTORIZE = true;
 #define DO(...) EA_FORCE_INLINE static void update(__VA_ARGS__)
 #define WITH(...) using Components = gen::List<__VA_ARGS__>;
 #define FILTER(...) using Filter = gen::List<__VA_ARGS__>;
@@ -14,7 +14,8 @@
 
 #if defined(__clang__)
   #define LAMBDA_FORCE_INLINE __attribute__((always_inline))
-  #define LOOP_IVDEP _Pragma("clang loop vectorize(assume_safety) interleave(enable)")
+  #define LOOP_IVDEP \
+    _Pragma("clang loop vectorize(assume_safety) interleave(enable)")
 #elif defined(_MSC_VER)
   #define LAMBDA_FORCE_INLINE [[msvc::forceinline]]
   #define LOOP_IVDEP __pragma(loop(ivdep))

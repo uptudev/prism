@@ -1,3 +1,6 @@
+/**
+ * Umbrella module re-exporting all compile-time and runtime ECS primitives
+ */
 export module ecs;
 
 export import archetypes;

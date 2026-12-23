@@ -1,46 +1,50 @@
+#include <chrono>
+#include <thread>
+
 #include <EASTL/tuple.h>
+#include <EASTL/unique_ptr.h>
 #include <glm/glm.hpp>
 #include <tracy/Tracy.hpp>
-
-#include <chrono>
-#include <cstring>
-#include <random>
-#include <thread>
 
 import core;
 import debug;
 import ecs;
-import render;
 import platform;
+import render;
 
 using namespace ecs;
 using namespace ecs::components;
 using namespace gen;
 using namespace platform;
 
-using GameWorld = WorldFromList<ArchetypeBuilder<Player, Enemy, Bullet>::type>::type;
+using GameWorld =
+  WorldFromList<ArchetypeBuilder<Player, Enemy, Bullet>::type>::type;
 
 int main() {
-  auto& logger = debug::Logger::init();
+  auto logger = debug::Logger::create();
 #ifdef TRACY_ENABLE
   tracy::SetThreadName("Main Thread");
-  logger.debug("Waiting for tracy to connect on localhost:8086...").flush();
+  logger->debug("Waiting for tracy to connect on localhost:8086...").flush();
   while (!TracyIsConnected) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 #endif
 
-  logger.debug("Creating window...");
-  platform::Window window({.title = "Prism", .width = 1280, .height = 720});
-  if (!window.is_valid()) return 1;
-  logger.success("Window created!");
+  logger->debug("Creating window...");
+  auto window = platform::Window::create(
+    *logger,
+    {.title = "Prism", .width = 1280, .height = 720}
+  );
+  if (!window->is_valid()) return 1;
+  logger->success("Window created!");
 
-  static ecs::SpatialGrid grid{2.0f};
+  ecs::SpatialGrid grid{2.0f};
   auto game = core::Game<GameWorld>::create()
     .with_seed(42u)
     .with_fixed([](GameWorld& w, float fixed_dt) {
       ecs::Pipeline::run_par<ecs::systems::PrePhysicsSystems>(w, fixed_dt);
-      grid.rebuild_and_query<ecs::systems::CollisionRules>(w);
+      w.resource<ecs::SpatialGrid>()
+        .rebuild_and_query<ecs::systems::CollisionRules>(w);
       ecs::CollisionPipeline::accumulate<ecs::systems::CollisionRules>(w);
 
       // Consume latched edge-triggered inputs at the end of each fixed substep
@@ -48,27 +52,32 @@ int main() {
     }, 120.0f)
     .with_sync([](GameWorld& w, float) {
       render::submit_world(
-        w.resource<render::GpuDevice>(),
+        *w.resource<eastl::unique_ptr<render::GpuDevice>>(),
         w,
         w.resource<render::CameraData>()
       );
     });
 
-  auto& camera = game.world().insert_resource<render::CameraData>(
+  (void)game.world().insert_resource<ecs::SpatialGrid>(2.0f);
+  (void)game.world().insert_resource<render::CameraData>(
     render::make_camera(
-      glm::vec3(0.0f, 0.0f, -180.0f),// Camera position
-      glm::vec3(0.0f, 0.0f, 0.0f),   // Looking at origin
-      glm::vec3(0.0f, 1.0f, 0.0f),   // World up
-      60.0f,                         // 60-degree vertical FOV
-      1280.0f / 720.0f,              // Window aspect ratio
-      0.1f,                          // Near plane
-      2000.0f                        // Far plane                                                                 make_camera(
+      glm::vec3(0.0f, 0.0f, -180.0f), // Camera position
+      glm::vec3(0.0f, 0.0f, 0.0f),    // Looking at origin
+      glm::vec3(0.0f, 1.0f, 0.0f),    // World up
+      60.0f,                          // 60-degree vertical FOV
+      1280.0f / 720.0f,               // Window aspect ratio
+      0.1f,                           // Near plane
+      2000.0f                         // Far plane
     )
   );
 
   // Pre-reserve archetype storage to avoid startup reallocations
-  game.world().get_archetype<ListToArchetype<Enemy::Components>::type>().reserve(187'500);
-  game.world().get_archetype<ListToArchetype<Bullet::Components>::type>().reserve(62'500);
+  game.world()
+    .get_archetype<ListToArchetype<Enemy::Components>::type>()
+    .reserve(187'500);
+  game.world()
+    .get_archetype<ListToArchetype<Bullet::Components>::type>()
+    .reserve(62'500);
 
   auto& rng = game.world().rng();
 
@@ -99,20 +108,24 @@ int main() {
     }
   }
 
-
   auto& win_state = game.world().insert_resource<platform::WindowState>();
   auto& input = game.world().insert_resource<platform::InputState>();
-  auto& gpu_state = game.world().insert_resource<render::GpuDevice>(
-    window,
-    render::GpuConfig {
-      .debug_mode = true,
-      .vsync = false,
-    }
-  );
-  if (!gpu_state.is_valid()) return 1;
+  auto& gpu_state =
+    game.world().insert_resource<eastl::unique_ptr<render::GpuDevice>>(
+      render::GpuDevice::create(
+        *window,
+        game.thread_pool(),
+        *logger,
+        render::GpuConfig{
+          .debug_mode = true,
+          .vsync = false,
+        }
+      )
+    );
+  if (!gpu_state->is_valid()) return 1;
 
   while (!win_state.should_close) {
-    window.poll_events(win_state, input);
+    window->poll_events(win_state, input);
     if (input.is_frame_key_pressed(platform::Key::Escape)) break;
     game.step();
   }

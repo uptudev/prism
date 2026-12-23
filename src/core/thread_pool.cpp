@@ -1,17 +1,16 @@
 module;
 #include <atomic>
-#include <tracy/Tracy.hpp>
 #include <cstddef>
-#include <cstdio>
-#include <memory>
+#include <format>
 #include <mutex>
-#include <ranges>
 #include <thread>
-#include <utility>
 
 #include <EASTL/array.h>
 #include <EASTL/deque.h>
 #include <EASTL/fixed_vector.h>
+#include <EASTL/unique_ptr.h>
+#include <EASTL/utility.h>
+#include <tracy/Tracy.hpp>
 
 module thread_pool;
 import aliases;
@@ -30,103 +29,107 @@ namespace core {
    */
   class JobQueue {
   public:
-    explicit JobQueue(usize power_of_two_capacity)
+    explicit JobQueue(usize power_of_two_capacity) noexcept
       : capacity_(power_of_two_capacity), mask_(power_of_two_capacity - 1) {}
     ~JobQueue() = default;
     JobQueue(const JobQueue&) = delete;
     JobQueue& operator=(const JobQueue&) = delete;
 
-    bool empty() const {
-      usize h = head_.load(mem_acq);
-      usize t = tail_.load(mem_acq);
+    [[nodiscard]] bool empty() const noexcept {
+      usize h = head_.load(MEM_ACQ);
+      usize t = tail_.load(MEM_ACQ);
       return h >= t;
     }
 
-    bool push(Job job) {
-      usize h = head_.load(mem_acq);
-      usize t = tail_.load(mem_rlx);
+    [[nodiscard]] bool push(Job job) noexcept {
+      usize h = head_.load(MEM_ACQ);
+      usize t = tail_.load(MEM_RLX);
       if (t - h >= capacity_) {
         return false;
       }
-      vector_[t & mask_].store(job, mem_rlx);
-      tail_.store(t + 1, mem_cst);
+      vector_[t & mask_].store(job, MEM_RLX);
+      tail_.store(t + 1, MEM_CST);
       return true;
     }
 
-    Option<Job> pop() {
-      usize t = tail_.load(mem_rlx);
-      if (t == 0)
-        return None;
+    [[nodiscard]] Option<Job> pop() noexcept {
+      usize t = tail_.load(MEM_RLX);
+      if (t == 0) return NONE;
       t--;
-      tail_.store(t, mem_rlx);
+      tail_.store(t, MEM_RLX);
 
-      std::atomic_thread_fence(mem_cst);
-      usize h = head_.load(mem_rlx);
+      std::atomic_thread_fence(MEM_CST);
+      usize h = head_.load(MEM_RLX);
       if (h > t) {
-        tail_.store(t + 1, mem_rlx);
-        return None;
+        tail_.store(t + 1, MEM_RLX);
+        return NONE;
       }
 
-      Option<Job> job = vector_[t & mask_].load(mem_rlx);
+      Option<Job> job = vector_[t & mask_].load(MEM_RLX);
 
-      // last item in queue: race thieves via CAS and reset `tail_` either way
+      // Last item in queue: race thieves via CAS and reset `tail_` either way
       if (h == t) {
-        if (!head_.compare_exchange_strong(h, h + 1, mem_cst, mem_rlx))
-          job = None;
-        tail_.store(t + 1, mem_rlx);
+        if (!head_.compare_exchange_strong(h, h + 1, MEM_CST, MEM_RLX)) {
+          job = NONE;
+        }
+        tail_.store(t + 1, MEM_RLX);
       }
 
       return job;
     }
 
-    Option<Job> steal() {
-      // skip the seq_cst fence when empty
-      if (head_.load(mem_rlx) >= tail_.load(mem_rlx)) {
-        return None;
+    [[nodiscard]] Option<Job> steal() noexcept {
+      // Skip the `seq_cst` fence when empty
+      if (head_.load(MEM_RLX) >= tail_.load(MEM_RLX)) {
+        return NONE;
       }
 
-      usize h = head_.load(mem_acq);
-      std::atomic_thread_fence(mem_cst);
-      usize t = tail_.load(mem_acq);
-      if (h >= t)
-        return None;
+      usize h = head_.load(MEM_ACQ);
+      std::atomic_thread_fence(MEM_CST);
+      usize t = tail_.load(MEM_ACQ);
+      if (h >= t) return NONE;
 
-      Option<Job> job = vector_[h & mask_].load(mem_rlx);
-      if (!head_.compare_exchange_strong(h, h + 1, mem_cst, mem_rlx))
-        job = None;
+      Option<Job> job = vector_[h & mask_].load(MEM_RLX);
+      if (!head_.compare_exchange_strong(h, h + 1, MEM_CST, MEM_RLX)) {
+        job = NONE;
+      }
       return job;
     }
 
   private:
-    // pad to separate cache lines so thieves don't invalidate owner writes
+    // Pad to separate cache lines so thieves don't invalidate owner writes
     alignas(64) a_usize head_{0};
     alignas(64) a_usize tail_{0};
-    eastl::array<std::atomic<Job>, kMaxJobs> vector_;
+    eastl::array<std::atomic<Job>, MAX_JOBS> vector_;
     usize capacity_;
     usize mask_;
   };
 
   class ThreadContext {
   public:
-    static ThreadContext init(std::unique_ptr<JobQueue> queue) {
-      return ThreadContext(std::move(queue));
+    [[nodiscard]] static ThreadContext create(
+      eastl::unique_ptr<JobQueue> queue
+    ) noexcept {
+      return ThreadContext(eastl::move(queue));
     }
-    constexpr ThreadContext() = default;
-    JobQueue* get_queue() const { return jobs_.get(); }
+
+    constexpr ThreadContext() noexcept = default;
+
+    [[nodiscard]] JobQueue* get_queue() const noexcept { return jobs_.get(); }
 
   private:
-    std::unique_ptr<JobQueue> jobs_ = nullptr;
+    eastl::unique_ptr<JobQueue> jobs_ = nullptr;
 
-    explicit ThreadContext(std::unique_ptr<JobQueue> queue)
-      : jobs_(std::move(queue)) {}
+    explicit ThreadContext(eastl::unique_ptr<JobQueue> queue) noexcept
+      : jobs_(eastl::move(queue)) {}
   };
 
-  /** Concrete `ThreadPool` owning worker threads and Chase-Lev queues. */
+  /// Concrete `ThreadPool` owning worker threads and Chase-Lev queues.
   class ThreadPoolImpl final : public ThreadPool {
   public:
     std::atomic_bool shutdown{false};
-    eastl::fixed_vector<ThreadContext, kMaxThreads, false> context;
-    eastl::fixed_vector<std::jthread, kMaxThreads, false> threads;
+    eastl::fixed_vector<ThreadContext, MAX_THREADS, false> context;
+    eastl::fixed_vector<std::jthread, MAX_THREADS, false> threads;
 
     std::mutex external_mutex;
     eastl::deque<Job> external_jobs;
@@ -138,14 +141,14 @@ namespace core {
     ThreadPoolImpl() {
       usize cores = std::thread::hardware_concurrency();
       usize num_threads = (cores > 1) ? (cores - 1) : 1;
-      if (num_threads > kMaxThreads) num_threads = kMaxThreads;
+      if (num_threads > MAX_THREADS) num_threads = MAX_THREADS;
 
-      for (usize i : std::views::iota(usize{0}, num_threads)) {
-        auto queue = std::make_unique<JobQueue>(kMaxJobs);
-        context.push_back(ThreadContext::init(std::move(queue)));
+      for (usize i = 0; i < num_threads; ++i) {
+        auto queue = eastl::make_unique<JobQueue>(MAX_JOBS);
+        context.push_back(ThreadContext::create(eastl::move(queue)));
       }
 
-      for (usize i : std::views::iota(usize{0}, num_threads)) {
+      for (usize i = 0; i < num_threads; ++i) {
         threads.push_back(std::jthread([this, i]() {
           worker_loop(i);
         }));
@@ -153,48 +156,53 @@ namespace core {
     }
 
     ~ThreadPoolImpl() override {
-      shutdown.store(true, mem_rel);
-      job_signal.fetch_add(1, mem_rel);
+      shutdown.store(true, MEM_REL);
+      job_signal.fetch_add(1, MEM_REL);
       job_signal.notify_all();
       threads.clear();
     }
 
-    usize thread_count() const override {
+  private:
+    usize do_thread_count() const noexcept override {
       return threads.size();
     }
 
-  protected:
-    void enqueue_job(Job job) override {
+    void do_enqueue_job(Job job) override {
       if (context.empty()) return;
       {
         std::lock_guard<std::mutex> lock(external_mutex);
         external_jobs.push_back(job);
-        external_count.fetch_add(1, mem_cst);
+        external_count.fetch_add(1, MEM_CST);
       }
-      if (sleeping_workers.load(mem_cst) > 0) {
-        job_signal.fetch_add(1, mem_rel);
+      if (sleeping_workers.load(MEM_CST) > 0) {
+        job_signal.fetch_add(1, MEM_REL);
         job_signal.notify_one();
       }
     }
 
-  private:
     void worker_loop(usize thread_id) {
-      char thread_name[32];
-      std::snprintf(thread_name, sizeof(thread_name), "Prism Worker %zu", thread_id);
-      tracy::SetThreadName(thread_name);
+      eastl::array<char, 32> thread_name{};
+      auto res = std::format_to_n(
+        thread_name.data(),
+        thread_name.size() - 1,
+        "Prism Worker {}",
+        thread_id
+      );
+      *res.out = '\0';
+      tracy::SetThreadName(thread_name.data());
 
       auto& queue = *context[thread_id].get_queue();
       tls_local_queue = &queue;
       tls_pool_impl = this;
       tls_worker_index = thread_id;
 
-      while (!shutdown.load(mem_acq)) {
+      while (!shutdown.load(MEM_ACQ)) {
         if (auto job = queue.pop()) {
           job->execute();
           continue;
         }
 
-        if (external_count.load(mem_acq) > 0) {
+        if (external_count.load(MEM_ACQ) > 0) {
           Job ext_job;
           bool has_ext = false;
           {
@@ -202,7 +210,7 @@ namespace core {
             if (!external_jobs.empty()) {
               ext_job = external_jobs.front();
               external_jobs.pop_front();
-              external_count.fetch_sub(1, mem_rlx);
+              external_count.fetch_sub(1, MEM_RLX);
               has_ext = true;
             }
           }
@@ -225,14 +233,14 @@ namespace core {
         }
 
         /*
-         * Increment `sleeping_workers` and snapshot `job_signal` before the final
-         * queue sweep so concurrent pushes either bump the signal after our snapshot
-         * or show up during the sweep (prevents missed wakeups).
+         * Increment `sleeping_workers` and snapshot `job_signal` before the
+         * final queue sweep so concurrent pushes either bump the signal after
+         * our snapshot or show up during the sweep (prevents missed wakeups).
          */
         if (!stole_work) {
-          sleeping_workers.fetch_add(1, mem_cst);
-          uint32_t current_signal = job_signal.load(mem_cst);
-          bool has_work = (external_count.load(mem_cst) > 0);
+          sleeping_workers.fetch_add(1, MEM_CST);
+          uint32_t current_signal = job_signal.load(MEM_CST);
+          bool has_work = (external_count.load(MEM_CST) > 0);
           if (!has_work) {
             for (usize i = 0; i < context.size(); ++i) {
               if (auto target_queue = context[i].get_queue()) {
@@ -243,10 +251,10 @@ namespace core {
               }
             }
           }
-          if (!has_work && !shutdown.load(mem_acq)) {
-            job_signal.wait(current_signal, mem_acq);
+          if (!has_work && !shutdown.load(MEM_ACQ)) {
+            job_signal.wait(current_signal, MEM_ACQ);
           }
-          sleeping_workers.fetch_sub(1, mem_rlx);
+          sleeping_workers.fetch_sub(1, MEM_RLX);
         }
       }
 
@@ -256,23 +264,22 @@ namespace core {
     }
   };
 
-  void notify_workers() {
+  void notify_workers() noexcept {
     if (!tls_pool_impl) return;
-    tls_pool_impl->job_signal.fetch_add(1, mem_rel);
+    tls_pool_impl->job_signal.fetch_add(1, MEM_REL);
     tls_pool_impl->job_signal.notify_all();
   }
 
-  bool try_push_local_job(JobQueue* queue, Job job) {
+  bool try_push_local_job(JobQueue* queue, Job job) noexcept {
     return queue ? queue->push(job) : false;
   }
 
-  Option<Job> try_pop_local_job(JobQueue* queue) {
-    return queue ? queue->pop() : None;
+  Option<Job> try_pop_local_job(JobQueue* queue) noexcept {
+    return queue ? queue->pop() : NONE;
   }
 
-  ThreadPool& ThreadPool::init() {
-    static ThreadPoolImpl instance;
-    return instance;
+  eastl::unique_ptr<ThreadPool> ThreadPool::create() {
+    return eastl::make_unique<ThreadPoolImpl>();
   }
 
 } // namespace core

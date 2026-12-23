@@ -1,19 +1,17 @@
 module;
-#include <EABase/eabase.h>
-#include <EASTL/fixed_vector.h>
-#include <EASTL/hash_map.h>
-#include <EASTL/string.h>
-#include <EASTL/vector.h>
-#include "macros.hpp"
-
 #include <atomic>
 #include <cstdint>
-#include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <string_view>
-#include <type_traits>
-#include <utility>
+
+#include <EABase/eabase.h>
+#include <EASTL/hash_map.h>
+#include <EASTL/string.h>
+#include <EASTL/string_view.h>
+#include <EASTL/type_traits.h>
+#include <EASTL/unique_ptr.h>
+#include <EASTL/utility.h>
+#include <EASTL/vector.h>
 
 /**
  * Generational handle-based asset pools and async ThreadPool asset loader.
@@ -24,6 +22,7 @@ import thread_pool;
 
 export namespace core {
 
+  /// Lifecycle state of an asset slot inside `AssetPool<T>`.
   enum class AssetState : uint8_t {
     Empty = 0,
     Loading,
@@ -39,21 +38,42 @@ export namespace core {
   struct AssetHandle {
     uint64_t raw = UINT64_MAX;
 
-    static constexpr AssetHandle make(uint32_t index, uint32_t generation) noexcept {
-      return AssetHandle{(static_cast<uint64_t>(generation) << 32) | static_cast<uint64_t>(index)};
+    /// Constructs a handle from a slot `index` and `generation`.
+    [[nodiscard]] static constexpr AssetHandle create(
+      uint32_t index,
+      uint32_t generation
+    ) noexcept {
+      return AssetHandle{
+        (static_cast<uint64_t>(generation) << 32) |
+        static_cast<uint64_t>(index)
+      };
     }
 
-    constexpr uint32_t index() const noexcept { return static_cast<uint32_t>(raw & 0xFFFFFFFFull); }
-    constexpr uint32_t generation() const noexcept { return static_cast<uint32_t>(raw >> 32); }
-    constexpr bool is_valid() const noexcept { return index() != UINT32_MAX; }
-    constexpr explicit operator bool() const noexcept { return is_valid(); }
-    constexpr bool operator==(const AssetHandle&) const noexcept = default;
+    /// Returns the 32-bit pool slot index.
+    [[nodiscard]] constexpr uint32_t index() const noexcept {
+      return static_cast<uint32_t>(raw & 0xFFFFFFFFull);
+    }
+
+    /// Returns the 32-bit slot generation counter.
+    [[nodiscard]] constexpr uint32_t generation() const noexcept {
+      return static_cast<uint32_t>(raw >> 32);
+    }
+
+    /// Returns true if the handle does not hold the sentinel index.
+    [[nodiscard]] constexpr bool is_valid() const noexcept {
+      return index() != UINT32_MAX;
+    }
+
+    [[nodiscard]] constexpr explicit operator bool() const noexcept {
+      return is_valid();
+    }
+
+    [[nodiscard]] constexpr bool operator==(
+      const AssetHandle&
+    ) const noexcept = default;
   };
 
-
-  /**
-   * Thread-safe generational storage pool for asset type `T`.
-   */
+  /// Thread-safe generational storage pool for asset type `T`.
   template <typename T>
   class AssetPool {
   public:
@@ -64,19 +84,22 @@ export namespace core {
     AssetPool(const AssetPool&) = delete;
     AssetPool& operator=(const AssetPool&) = delete;
 
-    /** Synchronously inserts a ready-made asset `T` and returns its handle. */
+    /// Synchronously inserts a ready-made asset `T` and returns its handle.
     template <typename... Args>
-    Handle emplace(Args&&... args) {
+    [[nodiscard]] Handle emplace(Args&&... args) {
       std::unique_lock lock(mutex_);
       const uint32_t idx = alloc_slot_locked();
       Slot& s = *slots_[idx];
-      s.asset = T(std::forward<Args>(args)...);
-      s.state.store(AssetState::Loaded, mem_rel);
-      return Handle::make(idx, s.generation);
+      s.asset = T(eastl::forward<Args>(args)...);
+      s.state.store(AssetState::Loaded, MEM_REL);
+      return Handle::create(idx, s.generation);
     }
 
-    /** Reserves a slot in `AssetState::Loading` and returns its handle immediately. */
-    Handle reserve_loading(uint64_t path_hash, bool& out_already_started) {
+    /// Reserves a slot in `AssetState::Loading` and returns its handle.
+    [[nodiscard]] Handle reserve_loading(
+      uint64_t path_hash,
+      bool& out_already_started
+    ) {
       out_already_started = false;
       std::unique_lock lock(mutex_);
       if (path_hash != 0) {
@@ -92,53 +115,58 @@ export namespace core {
       const uint32_t idx = alloc_slot_locked();
       Slot& s = *slots_[idx];
       s.path_hash = path_hash;
-      s.state.store(AssetState::Loading, mem_rel);
-      Handle h = Handle::make(idx, s.generation);
+      s.state.store(AssetState::Loading, MEM_REL);
+      Handle h = Handle::create(idx, s.generation);
       if (path_hash != 0) path_cache_[path_hash] = h;
       return h;
     }
 
-    /** Completes an async load for `handle`, publishing `asset` if generation still matches. */
+    /// Completes an async load for `handle` if its generation still matches.
     void finish_loading(Handle handle, T&& asset, bool success = true) {
       std::shared_lock lock(mutex_);
       if (!is_alive_locked(handle)) return;
       Slot& s = *slots_[handle.index()];
       if (success) {
-        s.asset = std::move(asset);
-        s.state.store(AssetState::Loaded, mem_rel);
+        s.asset = eastl::move(asset);
+        s.state.store(AssetState::Loaded, MEM_REL);
       } else {
-        s.state.store(AssetState::Failed, mem_rel);
+        s.state.store(AssetState::Failed, MEM_REL);
       }
     }
 
-    /** Returns `const T*` if `handle` is valid and `Loaded`, or `nullptr` otherwise. */
+    /// Returns `const T*` if `handle` is valid and `Loaded`, else `nullptr`.
     [[nodiscard]] const T* get(Handle handle) const noexcept {
       if (!handle.is_valid()) [[unlikely]] return nullptr;
       std::shared_lock lock(mutex_);
       if (!is_alive_locked(handle)) [[unlikely]] return nullptr;
       const Slot& s = *slots_[handle.index()];
-      if (s.state.load(mem_acq) != AssetState::Loaded) [[unlikely]] return nullptr;
+      if (s.state.load(MEM_ACQ) != AssetState::Loaded) [[unlikely]] {
+        return nullptr;
+      }
       return &s.asset;
     }
 
-    /** Returns mutable `T*` if `handle` is valid and `Loaded`, or `nullptr` otherwise. */
+    /// Returns mutable `T*` if `handle` is valid and `Loaded`, else `nullptr`.
     [[nodiscard]] T* get_mut(Handle handle) noexcept {
       if (!handle.is_valid()) [[unlikely]] return nullptr;
       std::shared_lock lock(mutex_);
       if (!is_alive_locked(handle)) [[unlikely]] return nullptr;
       Slot& s = *slots_[handle.index()];
-      if (s.state.load(mem_acq) != AssetState::Loaded) [[unlikely]] return nullptr;
+      if (s.state.load(MEM_ACQ) != AssetState::Loaded) [[unlikely]] {
+        return nullptr;
+      }
       return &s.asset;
     }
 
+    /// Returns the current lifecycle state of `handle`.
     [[nodiscard]] AssetState state(Handle handle) const noexcept {
       if (!handle.is_valid()) [[unlikely]] return AssetState::Empty;
       std::shared_lock lock(mutex_);
       if (!is_alive_locked(handle)) [[unlikely]] return AssetState::Empty;
-      return slots_[handle.index()]->state.load(mem_acq);
+      return slots_[handle.index()]->state.load(MEM_ACQ);
     }
 
-    /** Unloads `handle`, increments its slot generation, and recycles the index. */
+    /// Unloads `handle`, increments its generation, and recycles the index.
     bool unload(Handle handle) {
       if (!handle.is_valid()) [[unlikely]] return false;
       std::unique_lock lock(mutex_);
@@ -150,7 +178,7 @@ export namespace core {
         s.path_hash = 0;
       }
       s.asset = T{};
-      s.state.store(AssetState::Empty, mem_rel);
+      s.state.store(AssetState::Empty, MEM_REL);
       ++s.generation;
       if (s.generation == 0) s.generation = 1; // Reserve 0 for invalid handles
       s.next_free = free_head_;
@@ -159,7 +187,8 @@ export namespace core {
     }
 
   private:
-    // Heap-stable per-slot box so `slots_` vector growth never invalidates in-flight async loads or readers
+    // Heap-stable per-slot box so `slots_` vector growth never invalidates
+    // in-flight async loads or readers
     struct Slot {
       T asset{};
       uint64_t path_hash = 0;
@@ -168,10 +197,10 @@ export namespace core {
       std::atomic<AssetState> state{AssetState::Empty};
     };
 
-    bool is_alive_locked(Handle h) const noexcept {
+    [[nodiscard]] bool is_alive_locked(Handle h) const noexcept {
       return h.index() < slots_.size() &&
         slots_[h.index()]->generation == h.generation() &&
-        slots_[h.index()]->state.load(mem_rlx) != AssetState::Empty;
+        slots_[h.index()]->state.load(MEM_RLX) != AssetState::Empty;
     }
 
     uint32_t alloc_slot_locked() {
@@ -182,131 +211,158 @@ export namespace core {
         return idx;
       }
       const uint32_t idx = static_cast<uint32_t>(slots_.size());
-      slots_.push_back(std::make_unique<Slot>());
+      slots_.push_back(eastl::make_unique<Slot>());
       return idx;
     }
 
     mutable std::shared_mutex mutex_;
-    eastl::vector<std::unique_ptr<Slot>> slots_;
+    eastl::vector<eastl::unique_ptr<Slot>> slots_;
     eastl::hash_map<uint64_t, Handle> path_cache_;
     uint32_t free_head_ = UINT32_MAX;
   };
 
   /**
-   * Central type-erased asset registry injectable as an ECS resource (`Res<AssetServer>` / `ResMut<AssetServer>`).
+   * Central type-erased asset registry injectable as an ECS resource
+   * (`Res<AssetServer>` / `ResMut<AssetServer>`).
    */
   class AssetServer {
   public:
     AssetServer() = default;
-    ~AssetServer() {
-      for (auto& entry : pools_) {
-        if (entry.ptr) entry.destroy(entry.ptr);
-      }
-    }
+    ~AssetServer() = default;
 
     AssetServer(const AssetServer&) = delete;
     AssetServer& operator=(const AssetServer&) = delete;
 
+    /// Returns the typed `AssetPool<T>`, creating it lazily if absent.
     template <typename T>
-    AssetPool<T>& pool() {
-      using RawT = std::remove_cvref_t<T>;
+    [[nodiscard]] AssetPool<T>& pool() {
+      using RawT = eastl::remove_cvref_t<T>;
       const usize idx = pool_index<RawT>();
       {
         std::shared_lock rlock(registry_mutex_);
         if (idx < pools_.size() && pools_[idx].ptr != nullptr) [[likely]] {
-          return *static_cast<AssetPool<RawT>*>(pools_[idx].ptr);
+          return *static_cast<AssetPool<RawT>*>(pools_[idx].ptr.get());
         }
       }
       std::unique_lock wlock(registry_mutex_);
       if (idx >= pools_.size()) pools_.resize(idx + 1);
       if (!pools_[idx].ptr) {
-        pools_[idx].ptr = new AssetPool<RawT>();
-        pools_[idx].destroy = +[](void* p) { delete static_cast<AssetPool<RawT>*>(p); };
+        auto created = eastl::make_unique<AssetPool<RawT>>();
+        pools_[idx].ptr = ErasedPoolPtr(
+          created.release(),
+          +[](void* p) {
+            eastl::unique_ptr<AssetPool<RawT>> owned(
+              static_cast<AssetPool<RawT>*>(p)
+            );
+          }
+        );
       }
-      return *static_cast<AssetPool<RawT>*>(pools_[idx].ptr);
+      return *static_cast<AssetPool<RawT>*>(pools_[idx].ptr.get());
     }
 
-    /** Synchronously registers a procedural or pre-loaded asset `T`. */
+    /// Synchronously registers a procedural or pre-loaded asset `T`.
     template <typename T, typename... Args>
-    AssetHandle<std::remove_cvref_t<T>> add(Args&&... args) {
-      return pool<std::remove_cvref_t<T>>().emplace(std::forward<Args>(args)...);
+    [[nodiscard]] AssetHandle<eastl::remove_cvref_t<T>> add(Args&&... args) {
+      using RawT = eastl::remove_cvref_t<T>;
+      return pool<RawT>().emplace(eastl::forward<Args>(args)...);
     }
 
     /**
-     * Asynchronously loads asset `T` from `path` on `ThreadPool` using `loader(std::string_view) -> Option<T>`.
-     * Deduplicates repeated loads of the same `path` while live.
+     * Asynchronously loads asset `T` from `path` on `thread_pool` using
+     * `loader(eastl::string_view) -> Option<T>`. Deduplicates live loads.
      */
     template <typename T, typename LoaderFn>
-    AssetHandle<T> load_async(std::string_view path, LoaderFn&& loader) {
+    [[nodiscard]] AssetHandle<T> load_async(
+      ThreadPool& thread_pool,
+      eastl::string_view path,
+      LoaderFn&& loader
+    ) {
       const uint64_t hash = hash_path(path);
       AssetPool<T>& p = pool<T>();
 
-      // If already loaded or currently loading from cache, return existing handle immediately
+      // Return existing handle immediately if already loaded or in-flight
       bool already_started = false;
       AssetHandle<T> handle = p.reserve_loading(hash, already_started);
       if (already_started) return handle;
 
       eastl::string owned_path(path.data(), path.size());
-      ThreadPool::init().run([&p, handle, owned_path = std::move(owned_path), fn = std::forward<LoaderFn>(loader)]() mutable {
-        Option<T> result = fn(std::string_view(owned_path.data(), owned_path.size()));
-        if (result.has_value()) {
-          p.finish_loading(handle, std::move(*result), true);
-        } else {
-          p.finish_loading(handle, T{}, false);
+      thread_pool.run(
+        [
+          &p,
+          handle,
+          owned_path = eastl::move(owned_path),
+          fn = eastl::forward<LoaderFn>(loader)
+        ]() mutable {
+          Option<T> result = fn(
+            eastl::string_view(owned_path.data(), owned_path.size())
+          );
+          if (result.has_value()) {
+            p.finish_loading(handle, eastl::move(*result), true);
+          } else {
+            p.finish_loading(handle, T{}, false);
+          }
         }
-      });
+      );
 
       return handle;
     }
 
+    /// Returns a const pointer to `AssetPool<T>` if registered, else `nullptr`.
     template <typename T>
     [[nodiscard]] const AssetPool<T>* try_pool() const noexcept {
-      using RawT = std::remove_cvref_t<T>;
+      using RawT = eastl::remove_cvref_t<T>;
       const usize idx = pool_index<RawT>();
       std::shared_lock rlock(registry_mutex_);
       if (idx < pools_.size() && pools_[idx].ptr != nullptr) [[likely]] {
-        return static_cast<const AssetPool<RawT>*>(pools_[idx].ptr);
+        return static_cast<const AssetPool<RawT>*>(pools_[idx].ptr.get());
       }
       return nullptr;
     }
 
+    /// Returns `const T*` for `handle` if loaded, else `nullptr`.
     template <typename T>
     [[nodiscard]] const T* get(AssetHandle<T> handle) const noexcept {
       const auto* p = try_pool<T>();
       return p ? p->get(handle) : nullptr;
     }
 
+    /// Returns the lifecycle state for `handle`.
     template <typename T>
     [[nodiscard]] AssetState state(AssetHandle<T> handle) const noexcept {
       const auto* p = try_pool<T>();
       return p ? p->state(handle) : AssetState::Empty;
     }
 
+    /// Returns mutable `T*` for `handle` if loaded, else `nullptr`.
     template <typename T>
     [[nodiscard]] T* get_mut(AssetHandle<T> handle) {
       return pool<T>().get_mut(handle);
     }
 
+    /// Unloads `handle` from its pool and invalidates existing copies.
     template <typename T>
     bool unload(AssetHandle<T> handle) {
       return pool<T>().unload(handle);
     }
 
   private:
+    using ErasedPoolPtr = eastl::unique_ptr<void, void (*)(void*)>;
+
     struct PoolEntry {
-      void* ptr = nullptr;
-      void (*destroy)(void*) = nullptr;
+      ErasedPoolPtr ptr{nullptr, +[](void*) {}};
     };
 
     static inline a_usize next_pool_id_{0};
 
     template <typename T>
-    static usize pool_index() noexcept {
-      static const usize idx = next_pool_id_.fetch_add(1, mem_rlx);
+    [[nodiscard]] static usize pool_index() noexcept {
+      static const usize idx = next_pool_id_.fetch_add(1, MEM_RLX);
       return idx;
     }
 
-    static constexpr uint64_t hash_path(std::string_view sv) noexcept {
+    [[nodiscard]] static constexpr uint64_t hash_path(
+      eastl::string_view sv
+    ) noexcept {
       uint64_t h = 14695981039346656037ull;
       for (char c : sv) {
         h ^= static_cast<uint8_t>(c);

@@ -1,17 +1,18 @@
-/*
+/**
  * Global `operator new[]` / `operator delete` overrides routing EASTL and
  * standard allocations through `snmalloc`.
  */
 
 #include <new>
-#include <algorithm>
 #include <cstddef>
+
+#include <EASTL/algorithm.h>
 #include <snmalloc/snmalloc.h>
 #include <tracy/Tracy.hpp>
 
 using usize = std::size_t;
 
-// Unaligned EASTL debug/named `operator new[]` hook
+/// Unaligned EASTL debug/named `operator new[]` hook
 void* operator new[](
   usize size,
   const char*,
@@ -25,7 +26,8 @@ void* operator new[](
   return p;
 }
 
-// Aligned EASTL `operator new[]` hook; shifts the returned pointer when `alignment_offset` is non-zero
+/// Aligned EASTL `operator new[]` hook; shifts the returned pointer when
+/// `alignment_offset` is non-zero
 void* operator new[](
   usize size,
   usize alignment,
@@ -36,14 +38,15 @@ void* operator new[](
   const char*,
   int
 ) {
-  alignment = std::max(alignment, sizeof(void*));
+  alignment = eastl::max(alignment, sizeof(void*));
   if (alignment_offset == 0) {
     void* p = snmalloc::alloc_aligned(alignment, size);
     TracyAlloc(p, size);
     return p;
   }
 
-  // snmalloc tracks the base slab from any interior pointer, so `dealloc` still works on the shifted address
+  // snmalloc tracks the base slab from any interior pointer, so `dealloc`
+  // still works on the shifted address
   usize total_size = size + alignment_offset;
   void* raw = snmalloc::alloc_aligned(alignment, total_size);
   void* shifted = static_cast<char*>(raw) + alignment_offset;

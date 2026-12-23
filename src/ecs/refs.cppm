@@ -1,18 +1,20 @@
 module;
-#include "EASTL/fixed_vector.h"
-#include "EASTL/tuple.h"
-#include "EASTL/vector.h"
-
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <string_view>
-#include <type_traits>
+
+#include <EASTL/fixed_vector.h>
+#include <EASTL/string_view.h>
+#include <EASTL/tuple.h>
+#include <EASTL/type_traits.h>
+#include <EASTL/utility.h>
+#include <EASTL/vector.h>
 
 #include "../core/macros.hpp"
 
 /**
- * Strongly-typed entity references with eager invalidation on target destruction.
+ * Strongly-typed entity references with eager invalidation on target
+ * destruction.
  */
 export module refs;
 import aliases;
@@ -22,13 +24,13 @@ import generics;
 
 export namespace ecs {
 
-  /** Compile-time 64-bit FNV-1a type signature ID. */
+  /// Compile-time 64-bit FNV-1a type signature ID.
   template <typename T>
-  constexpr uint64_t type_id() noexcept {
+  [[nodiscard]] constexpr uint64_t type_id() noexcept {
 #if defined(_MSC_VER)
-    constexpr std::string_view name = __FUNCSIG__;
+    constexpr eastl::string_view name = __FUNCSIG__;
 #else
-    constexpr std::string_view name = __PRETTY_FUNCTION__;
+    constexpr eastl::string_view name = __PRETTY_FUNCTION__;
 #endif
     uint64_t hash = 14695981039346656037ull;
     for (char c : name) {
@@ -40,30 +42,55 @@ export namespace ecs {
 
   /**
    * 64-bit entity handle stored inside components.
-   * Automatically cleared to invalid (`Entity{}`) by `World` when the referenced entity dies.
+   * Automatically cleared to invalid (`Entity{}`) by `World` when the
+   * referenced entity dies.
    */
   struct EntityRef {
     Entity target{};
 
-    constexpr bool is_valid() const noexcept { return target.is_valid(); }
-    constexpr explicit operator bool() const noexcept { return is_valid(); }
+    [[nodiscard]] constexpr bool is_valid() const noexcept {
+      return target.is_valid();
+    }
+
+    [[nodiscard]] constexpr explicit operator bool() const noexcept {
+      return is_valid();
+    }
+
     constexpr void clear() noexcept { target = Entity{}; }
-    constexpr bool operator==(const EntityRef&) const noexcept = default;
+
+    [[nodiscard]] constexpr bool operator==(
+      const EntityRef&
+    ) const noexcept = default;
   };
 
-  /** Extracts the owning struct type `C` from a member pointer `M C::*`. */
+  /// Extracts the owning struct type `C` and field type `M` from `M C::*`.
   template <typename T>
-  struct MemberOwner;
+  struct MemberTraits;
 
   template <typename C, typename M>
-  struct MemberOwner<M C::*> {
-    using type = C;
+  struct MemberTraits<M C::*> {
+    using Owner = C;
+    using Field = M;
   };
 
-  /** Type-erased callback that locates `owner` in `WorldTable` and clears its `EntityRef` column slot. */
+  /// Concept satisfied by pointers to `EntityRef` members on data components.
+  template <auto MemberPtr>
+  concept EntityRefMember =
+    eastl::is_member_object_pointer_v<decltype(MemberPtr)> &&
+    DataComponent<typename MemberTraits<decltype(MemberPtr)>::Owner> &&
+    eastl::is_same_v<
+      typename MemberTraits<decltype(MemberPtr)>::Field,
+      EntityRef
+    >;
+
+  /**
+   * Type-erased callback that locates `owner` in `WorldTable` and clears its
+   * `EntityRef` column slot.
+   */
   template <typename WorldTableType>
   using ClearRefFn = void (*)(const WorldTableType& table, Entity owner);
 
+  /// Reverse-lookup edge linking a target entity back to an owning reference.
   template <typename WorldTableType>
   struct BackRef {
     Entity owner;
@@ -71,67 +98,74 @@ export namespace ecs {
   };
 
   /**
-   * Maps a compile-time member pointer `&Component::field` to its SoA column index `FieldIdx`.
+   * Maps a compile-time member pointer `&Comp::field` to its SoA column index.
    */
-  template <typename Component, auto MemberPtr>
+  template <DataComponent Comp, auto MemberPtr>
   struct MemberColumnIndex {
-    static usize resolve() noexcept {
-      Component dummy{};
-      auto refs = gen::AggregateTraits<Component>::to_tuple(dummy);
+    [[nodiscard]] static usize resolve() noexcept {
+      Comp dummy{};
+      auto refs = gen::AggregateTraits<Comp>::to_tuple(dummy);
       const void* target_addr = &(dummy.*MemberPtr);
 
       usize found = static_cast<usize>(-1);
-      [&]<usize... Is>(std::index_sequence<Is...>) {
+      [&]<usize... Is>(eastl::index_sequence<Is...>) {
         auto check = [&]<usize I>() {
           if (static_cast<const void*>(&eastl::get<I>(refs)) == target_addr) {
             found = I;
           }
         };
         (check.template operator()<Is>(), ...);
-      }(std::make_index_sequence<eastl::tuple_size_v<decltype(refs)>>{});
+      }(eastl::make_index_sequence<eastl::tuple_size_v<decltype(refs)>>{});
 
       return found;
     }
   };
 
   /**
-   * Typeless clearer instantiated per `(Component, FieldIdx)` pair.
-   * Queries `table.get_storage` for `Component`'s SoA table and clears `column[row]`.
+   * Typeless clearer instantiated per `(Comp, FieldIdx)` pair.
+   * Queries `table.get_storage` for `Comp`'s SoA table and clears `column[row]`.
    */
-  template <typename WorldTableType, typename Component, usize FieldIdx>
+  template <typename WorldTableType, DataComponent Comp, usize FieldIdx>
   void clear_component_ref(const WorldTableType& table, Entity owner) {
     const EntityLocation* loc = table.registry->get_location(owner);
-    if (!loc) [[unlikely]] return; // owner already died
+    if (!loc) [[unlikely]] return; // Owner already died
 
-    void* raw_storage = table.get_storage(table, loc->archetype_index, type_id<Component>());
+    void* raw_storage =
+      table.get_storage(table, loc->archetype_index, type_id<Comp>());
     if (!raw_storage) [[unlikely]] return;
 
-    auto* storage = static_cast<ComponentStorage<Component>*>(raw_storage);
+    auto* storage = static_cast<ComponentStorage<Comp>*>(raw_storage);
     eastl::get<FieldIdx>(storage->columns)[loc->row].clear();
   }
 
   /**
-   * Resolves a typeless `ClearRefFn<WorldTableType>` for `&Component::field` without needing `WorldType`.
+   * Resolves a typeless `ClearRefFn<WorldTableType>` for `&Comp::field`
+   * without needing `WorldType`.
    */
   template <typename WorldTableType, auto MemberPtr>
-  ClearRefFn<WorldTableType> resolve_clearer() noexcept {
-    using Component = typename MemberOwner<decltype(MemberPtr)>::type;
-    static const usize col_idx = MemberColumnIndex<Component, MemberPtr>::resolve();
-    constexpr usize kNumFields = gen::FieldCount<Component>::value;
+  requires EntityRefMember<MemberPtr>
+  [[nodiscard]] ClearRefFn<WorldTableType> resolve_clearer() noexcept {
+    using Comp = typename MemberTraits<decltype(MemberPtr)>::Owner;
+    static const usize COL_IDX =
+      MemberColumnIndex<Comp, MemberPtr>::resolve();
+    constexpr usize NUM_FIELDS = gen::FieldCount<Comp>::value;
 
     ClearRefFn<WorldTableType> fn = nullptr;
-    [&]<usize... Is>(std::index_sequence<Is...>) {
+    [&]<usize... Is>(eastl::index_sequence<Is...>) {
       auto match = [&]<usize I>() {
-        if (col_idx == I) {
-          fn = &clear_component_ref<WorldTableType, Component, I>;
+        if (COL_IDX == I) {
+          fn = &clear_component_ref<WorldTableType, Comp, I>;
         }
       };
       (match.template operator()<Is>(), ...);
-    }(std::make_index_sequence<kNumFields>{});
+    }(eastl::make_index_sequence<NUM_FIELDS>{});
 
-    assert(("MemberPtr did not match an EntityRef field in Component.", fn != nullptr));
+    assert(
+      ("MemberPtr did not match an EntityRef field in Component.", fn != nullptr)
+    );
     return fn;
   }
+
 
   /**
    * Flat open-addressing hash table mapping `target_entity.id -> RefList`.
@@ -145,6 +179,7 @@ export namespace ecs {
 
     BackRefTable() { resize(64); }
 
+    /// Registers a back-reference edge from `target` to `ref.owner`.
     void insert(Entity target, Entry ref) {
       if (!target.is_valid()) [[unlikely]] return;
       if ((count_ + tombstones_ + 1) * 4 >= slots_.size() * 3) [[unlikely]] {
@@ -156,20 +191,27 @@ export namespace ecs {
 
       while (true) {
         Slot& s = slots_[idx];
-        if (s.key == kEmpty) {
-          Slot& dst = (first_tombstone != static_cast<usize>(-1)) ? slots_[first_tombstone] : s;
-          if (dst.key == kTombstone) --tombstones_;
+        if (s.key == EMPTY) {
+          Slot& dst = (first_tombstone != static_cast<usize>(-1))
+            ? slots_[first_tombstone]
+            : s;
+          if (dst.key == TOMBSTONE) --tombstones_;
           dst.key = target.id;
           dst.refs.clear();
           dst.refs.push_back(ref);
           ++count_;
           return;
         }
-        if (s.key == kTombstone && first_tombstone == static_cast<usize>(-1)) {
+        if (s.key == TOMBSTONE && first_tombstone == static_cast<usize>(-1)) {
           first_tombstone = idx;
         } else if (s.key == target.id) {
           for (const auto& existing : s.refs) {
-            if (existing.owner.id == ref.owner.id && existing.clear == ref.clear) return;
+            if (
+              existing.owner.id == ref.owner.id &&
+              existing.clear == ref.clear
+            ) {
+              return;
+            }
           }
           s.refs.push_back(ref);
           return;
@@ -178,20 +220,23 @@ export namespace ecs {
       }
     }
 
-    /** Eagerly clears every `EntityRef` pointing to `target` and removes `target`'s slot. */
+    /**
+     * Eagerly clears every `EntityRef` pointing to `target` and removes
+     * `target`'s slot.
+     */
     void invalidate_all(Entity target, const WorldTableType& table) {
       if (!target.is_valid() || count_ == 0) [[unlikely]] return;
 
       usize idx = hash(target.id) & mask_;
       while (true) {
         Slot& s = slots_[idx];
-        if (s.key == kEmpty) return;
+        if (s.key == EMPTY) return;
         if (s.key == target.id) {
           for (const Entry& ref : s.refs) {
             ref.clear(table, ref.owner);
           }
           s.refs.clear();
-          s.key = kTombstone;
+          s.key = TOMBSTONE;
           --count_;
           ++tombstones_;
           return;
@@ -201,15 +246,15 @@ export namespace ecs {
     }
 
   private:
-    static constexpr usize kEmpty = static_cast<usize>(-1);
-    static constexpr usize kTombstone = static_cast<usize>(-2);
+    static constexpr usize EMPTY = static_cast<usize>(-1);
+    static constexpr usize TOMBSTONE = static_cast<usize>(-2);
 
     struct Slot {
-      usize key = kEmpty;
+      usize key = EMPTY;
       RefList refs;
     };
 
-    static constexpr usize hash(usize x) noexcept {
+    [[nodiscard]] static constexpr usize hash(usize x) noexcept {
       x ^= x >> 30;
       x *= 0xbf58476d1ce4e5b9ull;
       x ^= x >> 27;
@@ -219,7 +264,7 @@ export namespace ecs {
     }
 
     NO_INLINE void resize(usize new_cap) {
-      eastl::vector<Slot> old = std::move(slots_);
+      eastl::vector<Slot> old = eastl::move(slots_);
       slots_.clear();
       slots_.resize(new_cap);
       mask_ = new_cap - 1;
@@ -227,7 +272,7 @@ export namespace ecs {
       tombstones_ = 0;
 
       for (auto& s : old) {
-        if (s.key != kEmpty && s.key != kTombstone) {
+        if (s.key != EMPTY && s.key != TOMBSTONE) {
           for (const auto& ref : s.refs) {
             insert(Entity{s.key}, ref);
           }
@@ -241,4 +286,4 @@ export namespace ecs {
     usize tombstones_ = 0;
   };
 
-} // namespace ecs
+} // export namespace ecs

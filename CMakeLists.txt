@@ -75,13 +75,15 @@ endif()
 
 if(MSVC)
   target_compile_options(${PROJECT_NAME} PRIVATE
+    /W4
     $<$<CONFIG:Release>:/arch:AVX2>
-    # $<$<CONFIG:Release>:/Qvec-report:2>
   )
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(${PROJECT_NAME} PRIVATE
+    -Wall
+    -Wextra
+    -Wconversion
     $<$<CONFIG:Release>:-mavx2 -mfma>
-    # $<$<CONFIG:Release>:-Rpass=loop-vectorize>
   )
 endif()
 

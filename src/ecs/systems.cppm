@@ -1,7 +1,8 @@
 module;
-#include "EABase/eabase.h"
-#include <EASTL/tuple.h>
 #include <atomic>
+
+#include <EABase/eabase.h>
+#include <EASTL/tuple.h>
 
 #include "../core/macros.hpp"
 
@@ -14,15 +15,15 @@ import archetypes;
 import collisions;
 import components;
 import entities;
-import world;
 import generics;
+import world;
 
 using namespace gen;
 using namespace ecs::components;
 
 export namespace ecs::systems {
 
-  /** Integrates `Position` by `Velocity * dt` across all movable entities. */
+  /// Integrates `Position` by `Velocity * dt` across all movable entities.
   struct MovementSystem {
     WITH(Position, Velocity)
     READS(Velocity)
@@ -37,13 +38,13 @@ export namespace ecs::systems {
   };
 
   /**
-   * Generic asymmetric collision rule: sums incoming `Damage` into `DamageAccum`
-   * during sync, then applies total damage and destroys dead entities in parallel.
+   * Generic asymmetric collision rule: sums incoming `Damage` into
+   * `DamageAccum` during accumulation, then applies total damage in parallel.
    */
   struct DamageRule {
-    using SelfRead   = List<Damage>;
-    using OtherRead  = List<Health>;
-    using SelfAccum  = NoAccum;
+    using SelfRead = List<Damage>;
+    using OtherRead = List<Health>;
+    using SelfAccum = NoAccum;
     using OtherAccum = DamageAccum;
 
     static void evaluate(
@@ -53,7 +54,7 @@ export namespace ecs::systems {
       NoAccum,
       DamageAccum& victim_accum
     ) noexcept {
-      std::atomic_ref<unsigned int>(victim_accum.hp).fetch_add(dmg.hp, mem_rlx);
+      std::atomic_ref<unsigned int>(victim_accum.hp).fetch_add(dmg.hp, MEM_RLX);
     }
 
     struct OtherApply {
@@ -67,24 +68,36 @@ export namespace ecs::systems {
     };
   };
 
+  /// Destroys entities whose `Health` reaches zero and emits `DeathEvent`.
   struct DeathSystem {
-    struct DeathEvent { ecs::Entity entity; };
+    struct DeathEvent {
+      ecs::Entity entity;
+    };
+
     WITH(Health)
     READS(Health)
     WRITES()
     WRITES_EVENT(DeathEvent)
-    NO_VEC DO(ecs::Commands cmd, ecs::Entity entity, const Health& hp, ecs::EventWriter<DeathEvent> died, float) {
+    NO_VEC
+    DO(
+      ecs::Commands cmd,
+      ecs::Entity entity,
+      const Health& hp,
+      ecs::EventWriter<DeathEvent> died,
+      float
+    ) {
       if (hp.hp == 0) [[unlikely]] {
         cmd.destroy(entity);
-        died.send(DeathEvent{ entity });
+        died.send(DeathEvent{entity});
       }
     }
   };
 
-  /** Ordered physics update pipeline executed each frame. */
-  using PrePhysicsSystems = List<MovementSystem, DamageRule::OtherApply, DeathSystem>;
+  /// Ordered physics update pipeline executed each frame.
+  using PrePhysicsSystems =
+    List<MovementSystem, DamageRule::OtherApply, DeathSystem>;
+
+  /// Compile-time list of active narrow-phase collision rules.
   using CollisionRules = List<DamageRule>;
 
-} // namespace ecs::systems
-
-#include "../core/undef.hpp"
+} // export namespace ecs::systems

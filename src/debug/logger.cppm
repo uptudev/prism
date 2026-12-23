@@ -1,10 +1,13 @@
 module;
+#include <concepts>
 #include <cstdint>
 #include <format>
 #include <iterator>
 #include <string_view>
-#include <type_traits>
-#include <utility>
+
+#include <EASTL/string_view.h>
+#include <EASTL/unique_ptr.h>
+#include <EASTL/utility.h>
 
 /**
  * Buffered, allocation-free ANSI console logger built on `std::format`.
@@ -14,6 +17,7 @@ import aliases;
 
 export namespace debug {
 
+  /// Severity classification controlling ANSI prefix styling in `Logger`.
   enum class LogLevel : uint8_t {
     Info,
     Warn,
@@ -24,83 +28,143 @@ export namespace debug {
   };
 
   /**
-   * Buffered stderr logger interface.
+   * Buffered stderr NVI logger interface.
    *
    * Formats strings and arguments directly into a fixed internal scratch buffer
-   * without heap allocations, flushing to `stderr` when full or on explicit `flush()`.
+   * without heap allocations, flushing to `stderr` when full or on `flush()`.
    */
-  struct Logger {
+  class Logger {
   public:
     Logger() = default;
     Logger(const Logger&) = delete;
     Logger& operator=(const Logger&) = delete;
     virtual ~Logger() = default;
 
-    /** Returns the process-wide singleton logger instance. */
-    static Logger& init();
+    /// Creates an owned buffered stderr logger instance.
+    [[nodiscard]] static eastl::unique_ptr<Logger> create();
 
-    template <std::convertible_to<std::string_view> T>
+    /// Appends raw text directly into the internal scratch buffer.
+    template <std::convertible_to<eastl::string_view> T>
     void push_str(T&& str) {
-      push_str_impl(std::string_view(std::forward<T>(str)));
+      do_push_str(eastl::string_view(eastl::forward<T>(str)));
     }
 
-    /** Formats arguments into the buffer without a level prefix or trailing newline. */
+    /// Formats arguments into the buffer without a prefix or newline.
     template <typename... Args>
     void log(std::format_string<Args...> fmt, Args&&... args) {
-      vformat_impl(fmt.get(), std::make_format_args(args...));
+      auto raw = fmt.get();
+      do_vformat(
+        eastl::string_view(raw.data(), raw.size()),
+        std::make_format_args(args...)
+      );
     }
 
-    /** Formats arguments followed by a newline without a level prefix. */
+    /// Formats arguments followed by a newline without a level prefix.
     template <typename... Args>
     void logln(std::format_string<Args...> fmt, Args&&... args) {
-      vformat_impl(fmt.get(), std::make_format_args(args...));
+      auto raw = fmt.get();
+      do_vformat(
+        eastl::string_view(raw.data(), raw.size()),
+        std::make_format_args(args...)
+      );
       new_line();
     }
 
+    /// Logs a formatted `Info` entry and returns `*this` for chaining.
     template <typename... Args>
     Logger& info(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Info, fmt.get(), std::make_format_args(args...));
+      auto raw = fmt.get();
+      return print_leveled(
+        LogLevel::Info,
+        eastl::string_view(raw.data(), raw.size()),
+        std::make_format_args(args...)
+      );
     }
 
+    /// Logs a formatted `Warn` entry and returns `*this` for chaining.
     template <typename... Args>
-    Logger& warn(std::format_string<Args ...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Warn, fmt.get(), std::make_format_args(args...));
+    Logger& warn(std::format_string<Args...> fmt, Args&&... args) {
+      auto raw = fmt.get();
+      return print_leveled(
+        LogLevel::Warn,
+        eastl::string_view(raw.data(), raw.size()),
+        std::make_format_args(args...)
+      );
     }
 
+    /// Logs a formatted `Error` entry and returns `*this` for chaining.
     template <typename... Args>
     Logger& error(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Error, fmt.get(), std::make_format_args(args...));
+      auto raw = fmt.get();
+      return print_leveled(
+        LogLevel::Error,
+        eastl::string_view(raw.data(), raw.size()),
+        std::make_format_args(args...)
+      );
     }
 
+    /// Logs a formatted `Success` entry and returns `*this` for chaining.
     template <typename... Args>
     Logger& success(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Success, fmt.get(), std::make_format_args(args...));
+      auto raw = fmt.get();
+      return print_leveled(
+        LogLevel::Success,
+        eastl::string_view(raw.data(), raw.size()),
+        std::make_format_args(args...)
+      );
     }
 
+    /// Logs a formatted `Critical` entry and returns `*this` for chaining.
     template <typename... Args>
     Logger& critical(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Critical, fmt.get(), std::make_format_args(args...));
+      auto raw = fmt.get();
+      return print_leveled(
+        LogLevel::Critical,
+        eastl::string_view(raw.data(), raw.size()),
+        std::make_format_args(args...)
+      );
     }
 
+    /// Logs a formatted `Debug` entry and returns `*this` for chaining.
     template <typename... Args>
     Logger& debug(std::format_string<Args...> fmt, Args&&... args) {
-      return print_leveled(LogLevel::Debug, fmt.get(), std::make_format_args(args...));
+      auto raw = fmt.get();
+      return print_leveled(
+        LogLevel::Debug,
+        eastl::string_view(raw.data(), raw.size()),
+        std::make_format_args(args...)
+      );
     }
 
-    virtual void new_line() = 0;
-    virtual void flush() = 0;
+    /// Appends a newline character to the buffer.
+    void new_line() {
+      do_new_line();
+    }
 
-  protected:
-    virtual void begin_entry(LogLevel lvl) = 0;
-    virtual void end_entry() = 0;
-    virtual void push_str_impl(std::string_view str) = 0;
-    virtual void vformat_impl(std::string_view fmt, std::format_args args) = 0;
+    /// Flushes any buffered output to `stderr`.
+    void flush() {
+      do_flush();
+    }
 
   private:
-    Logger& print_leveled(LogLevel lvl, std::string_view fmt, std::format_args args) {
-      begin_entry(lvl);
-      vformat_impl(fmt, args);
-      end_entry();
+    virtual void do_new_line() = 0;
+    virtual void do_flush() = 0;
+    virtual void do_begin_entry(LogLevel lvl) = 0;
+    virtual void do_end_entry() = 0;
+    virtual void do_push_str(eastl::string_view str) = 0;
+    virtual void do_vformat(
+      eastl::string_view fmt,
+      std::format_args args
+    ) = 0;
+
+    Logger& print_leveled(
+      LogLevel lvl,
+      eastl::string_view fmt,
+      std::format_args args
+    ) {
+      do_begin_entry(lvl);
+      do_vformat(fmt, args);
+      do_end_entry();
       return *this;
     }
   };
