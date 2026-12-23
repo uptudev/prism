@@ -50,7 +50,8 @@ int main() {
       // Consume latched edge-triggered inputs at the end of each fixed substep
       w.resource<platform::InputState>().consume_fixed_step();
     }, 120.0f)
-    .with_sync([](GameWorld& w, float) {
+    .with_sync([](GameWorld& w, float dt) {
+      ecs::Pipeline::run_sync<gen::List<ecs::systems::CameraSyncSystem>>(w, dt);
       render::submit_world(
         *w.resource<eastl::unique_ptr<render::GpuDevice>>(),
         w,
@@ -124,11 +125,38 @@ int main() {
     );
   if (!gpu_state->is_valid()) return 1;
 
+  // Spawn the controllable Player entity directly into the World
+  [[maybe_unused]]
+  const Entity player = game.world().spawn<Player>(
+    Position{0.0f, 0.0f, -180.0f},
+    Velocity{0.0f, 0.0f, 0.0f},
+    BoundingSphere{1.0f},
+    CameraLook{}
+  );
+
+  bool cursor_captured = false;
   while (!win_state.should_close) {
     window->poll_events(win_state, input);
-    if (input.is_frame_key_pressed(platform::Key::Escape)) break;
+
+    auto& player_arch =
+      game.world().get_archetype<ListToArchetype<Player::Components>::type>();
+    if (player_arch.count > 0) {
+      auto [yaw, pitch, speed, sprint, sens, fov, near_p, far_p, captured] =
+        player_arch.template get_row<CameraLook>().get(0);
+      if (input.is_frame_key_pressed(platform::Key::Escape)) {
+        if (captured) {
+          captured = false;
+        } else {
+          break;
+        }
+      }
+      if (captured != cursor_captured) {
+        cursor_captured = captured;
+        window->set_relative_mouse_mode(cursor_captured);
+      }
+    }
+
     game.step();
   }
-
   return 0;
 }

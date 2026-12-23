@@ -169,7 +169,10 @@ export namespace render {
     eastl::apply([&](auto&... archs) {
       auto collect = [&](auto& arch) {
         using Arch = eastl::decay_t<decltype(arch)>;
-        if constexpr (RenderableArchetype<Arch>) {
+        if constexpr (
+          RenderableArchetype<Arch> &&
+          !gen::InList<ecs::CameraLook, typename Arch::Components>
+        ) {
           if (arch.count > 0) {
             auto [px, py, pz] = arch.template get_row<ecs::Position>().span();
             auto [pr] = arch.template get_row<ecs::BoundingSphere>().span();
