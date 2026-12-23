@@ -23,7 +23,8 @@ C++ structs while automatically storing everything in contiguous, SIMD-friendly
 Structure-of-Arrays (SoA) tables, scheduling non-conflicting systems into parallel 
 stages, and running across a Chase-Lev work-stealing thread pool.
 
-> **Status:** Early engine/ECS foundation — ECS core, spatial broadphase, events, resources, fixed-timestep PRNG, and asset streaming complete; rendering and audio next.
+> **Status:** Early ECS-based engine — ECS core, spatial broadphase, events, resources, 
+> fixed-timestep PRNG, asset streaming, and rendering complete; audio next.
 
 
 ## Contents
