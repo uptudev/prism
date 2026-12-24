@@ -93,17 +93,13 @@ int main() {
       (void)game.world().spawn<Bullet>(
         Position{px, py, pz},
         Velocity{vx * 1.5f, vy * 1.5f, vz * 1.5f},
-        Damage{1},
-        BoundingSphere{0.08f},
-        NoAccum{}
+        BoundingSphere{0.08f}
       );
     } else {
       (void)game.world().spawn<Enemy>(
         Position{px, py, pz},
         Velocity{vx, vy, vz},
-        Health{10'000}, // High HP so spheres stay alive during benchmark
-        BoundingSphere{0.30f},
-        DamageAccum{0}
+        BoundingSphere{0.30f}
       );
     }
   }

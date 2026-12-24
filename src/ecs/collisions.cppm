@@ -62,81 +62,12 @@ export namespace ecs {
     return gen::ContainsAll<ArchList, Cs...>;
   }(ReqList{});
 
-  template <typename Tuple>
-  struct AllFieldsAtomic : eastl::false_type {};
-
-  template <typename... Fields>
-  struct AllFieldsAtomic<eastl::tuple<Fields...>> {
-    static constexpr bool value =
-      (IsAtomicSlot<eastl::remove_cvref_t<Fields>>::value && ...);
-  };
-
-  template <typename C, usize N = gen::FieldCount<eastl::remove_cvref_t<C>>::value>
-  struct IsAtomicAccumType : eastl::false_type {};
-
-  // 0-field tag (e.g., NoAccum)
-  template <typename C>
-  struct IsAtomicAccumType<C, 0> : eastl::true_type {};
-
-  // 1-field aggregate (e.g., DamageAccum { AtomicSlot<unsigned int> hp; })
-  template <typename C>
-  struct IsAtomicAccumType<C, 1> {
-    static constexpr bool value = []() {
-      using Raw = eastl::remove_cvref_t<C>;
-      auto unpack_one = [](Raw& v) {
-        auto& [f0] = v;
-        return IsAtomicSlot<eastl::remove_cvref_t<decltype(f0)>>{};
-      };
-      return decltype(unpack_one(eastl::declval<Raw&>()))::value;
-    }();
-  };
-
-  // 2+ field aggregate (unpacks via AggregateTraits::ValueTuple without constructing it)
-  template <typename C, usize N>
-  requires (N >= 2)
-  struct IsAtomicAccumType<C, N>
-    : AllFieldsAtomic<typename gen::AggregateTraits<eastl::remove_cvref_t<C>>::ValueTuple> {};
-
-  /// Concept satisfied by 0-field tags (NoAccum) or aggregates of AtomicSlot<T>.
-  template <typename C>
-  concept CollisionAccum =
-    Component<C> && IsAtomicAccumType<C>::value;
-
   /// Concept satisfied by collision rules defining read/accumulation lists.
   template <typename R>
   concept CollisionRule = requires {
     typename R::SelfRead;
     typename R::OtherRead;
-    typename R::SelfAccum;
-    typename R::OtherAccum;
-  } && CollisionAccum<typename R::SelfAccum>
-    && CollisionAccum<typename R::OtherAccum>
-    && []<typename... SCs, typename... OCs>(
-      gen::List<SCs...>,
-      gen::List<OCs...>
-    ) consteval {
-      return requires(
-        const ContactInfo& c,
-        const SCs&... scs,
-        const OCs&... ocs,
-        const typename R::SelfAccum& sa,
-        const typename R::OtherAccum& oa
-      ) {
-        { R::evaluate(c, scs..., ocs..., sa, oa) } noexcept;
-      };
-    }(typename R::SelfRead{}, typename R::OtherRead{});
-  /// Concept satisfied when a `CollisionRule` defines a `SelfApply` system.
-  template <typename R>
-  concept HasSelfApply = CollisionRule<R> && requires {
-    typename R::SelfApply;
-    typename R::SelfApply::Components;
-  };
-
-  /// Concept satisfied when a `CollisionRule` defines an `OtherApply` system.
-  template <typename R>
-  concept HasOtherApply = CollisionRule<R> && requires {
-    typename R::OtherApply;
-    typename R::OtherApply::Components;
+    typename R::SelfWrite;
   };
 
   /// Concept satisfied by archetypes participating in broad-phase sphere tests.
@@ -169,11 +100,8 @@ export namespace ecs {
                       ArchetypeMatchesList<
                         typename ArchB::Components, typename R::OtherRead
                       > &&
-                      gen::InList<
-                        typename R::SelfAccum, typename ArchA::Components
-                      > &&
-                      gen::InList<
-                        typename R::OtherAccum, typename ArchB::Components
+                      ArchetypeMatchesList<
+                        typename ArchA::Components, typename R::SelfWrite
                       >;
                     if constexpr (AB) {
                       masks[I] |= (1ull << J);
@@ -192,14 +120,6 @@ export namespace ecs {
       return masks;
     }
 
-    /// Applies accumulated collision impulses/damage across matching archetypes.
-    template <typename RuleList, typename WorldType>
-    static void resolve_par(WorldType& world, float dt) {
-      [&]<typename... Rules>(gen::List<Rules...>) {
-        (resolve_rule<Rules>(world, dt), ...);
-      }(RuleList{});
-    }
-
     template <CollisionRule Rule, typename WorldType, usize I, usize J>
     static consteval auto make_eval_cell() noexcept {
       using ArchTuple = typename WorldType::ArchetypeTuple;
@@ -210,54 +130,33 @@ export namespace ecs {
       using ArchB = eastl::tuple_element_t<J, ArchTuple>;
       using SelfRead = typename Rule::SelfRead;
       using OtherRead = typename Rule::OtherRead;
-      using SelfAccum = typename Rule::SelfAccum;
-      using OtherAccum = typename Rule::OtherAccum;
+      using SelfWrite = typename Rule::SelfWrite;
 
       if constexpr (
         ArchetypeMatchesList<typename ArchA::Components, SelfRead> &&
         ArchetypeMatchesList<typename ArchB::Components, OtherRead> &&
-        gen::InList<SelfAccum, typename ArchA::Components> &&
-        gen::InList<OtherAccum, typename ArchB::Components>
+        ArchetypeMatchesList<typename ArchA::Components, SelfWrite>
       ) {
         return static_cast<EvalFn>(
           +[](WorldType& w, const ContactInfo& c, uint32_t ra, uint32_t rb) {
             auto& a = w.template get_archetype<ArchA>();
             auto& b = w.template get_archetype<ArchB>();
-            [&]<typename... SCs, typename... OCs>(
-              gen::List<SCs...>,
-              gen::List<OCs...>
+            [&]<typename... SRs, typename... ORs, typename... SWs>(
+              gen::List<SRs...>,
+              gen::List<ORs...>,
+              gen::List<SWs...>
             ) {
-              const auto& self_accum = a.template get_row<SelfAccum>().get(ra);
-              const auto& other_accum = b.template get_row<OtherAccum>().get(rb);
               Rule::evaluate(
                 c,
-                eastl::as_const(a.template get_row<SCs>().get(ra))...,
-                eastl::as_const(b.template get_row<OCs>().get(rb))...,
-                self_accum,
-                other_accum
+                a.template get_row<SRs>().get(ra)...,
+                b.template get_row<ORs>().get(rb)...,
+                a.template get_row<SWs>().get(ra)...
               );
-            }(SelfRead{}, OtherRead{});
+            }(SelfRead{}, OtherRead{}, SelfWrite{});
           }
         );
       } else {
         return static_cast<EvalFn>(nullptr);
-      }
-    }
-
-  private:
-    template <CollisionRule Rule, typename WorldType>
-    static void resolve_rule(WorldType& world, float dt) {
-      if constexpr (HasSelfApply<Rule>) {
-        [&]<typename... Cs>(gen::List<Cs...>) {
-          world.template view<Cs..., typename Rule::SelfAccum>()
-            .template par_each<typename Rule::SelfApply>(dt);
-        }(typename Rule::SelfApply::Components{});
-      }
-      if constexpr (HasOtherApply<Rule>) {
-        [&]<typename... Cs>(gen::List<Cs...>) {
-          world.template view<Cs..., typename Rule::OtherAccum>()
-            .template par_each<typename Rule::OtherApply>(dt);
-        }(typename Rule::OtherApply::Components{});
       }
     }
   };
@@ -446,42 +345,10 @@ export namespace ecs {
         usize end;
         uint32_t mask;
         uint64_t live_mask;
-        uint64_t skip_mask;
         const ArchSpan* spans;
         usize span_count;
         a_usize* pending;
       };
-
-      constexpr static auto BASE_MASKS =
-        CollisionPipeline::build_interaction_masks<RuleList, WorldType>();
-      eastl::array<uint32_t, 64> arch_counts{};
-      for (usize si = 0; si < span_count; ++si) {
-        arch_counts[spans[si].arch_idx] = spans[si].count;
-      }
-
-      uint64_t skip_query_mask = 0;
-      for (usize i = 0; i < BASE_MASKS.size(); ++i) {
-        const uint64_t m = BASE_MASKS[i] & live_arch_mask;
-        if (m == 0) {
-          skip_query_mask |= (1ull << i);
-          continue;
-        }
-        if ((m & (1ull << i)) == 0) {
-          bool all_partners_smaller = true;
-          for (usize j = 0; j < BASE_MASKS.size(); ++j) {
-            if ((m & (1ull << j)) != 0) {
-              if (
-                arch_counts[j] > arch_counts[i] ||
-                (arch_counts[j] == arch_counts[i] && j < i)
-              ) {
-                all_partners_smaller = false;
-                break;
-              }
-            }
-          }
-          if (all_partners_smaller) skip_query_mask |= (1ull << i);
-        }
-      }
 
       const usize target_slices =
         eastl::max<usize>(1, world.worker_count() * 2);
@@ -500,7 +367,6 @@ export namespace ecs {
           eastl::min(s + chunk, n),
           table_mask,
           live_arch_mask,
-          skip_query_mask,
           spans,
           span_count,
           &pending
@@ -508,6 +374,7 @@ export namespace ecs {
       }
       pending.store(jobs.size(), MEM_RLX);
       core::JobQueue* q = core::tls_local_queue;
+
       constexpr static eastl::array<eastl::array<int32_t, 3>, 27> ALL_OFFSETS{{
         {{0, 0, 0}}, {{1, 0, 0}}, {{-1, 1, 0}}, {{0, 1, 0}}, {{1, 1, 0}},
         {{-1, -1, 1}}, {{0, -1, 1}}, {{1, -1, 1}},
@@ -552,8 +419,8 @@ export namespace ecs {
         ) LAMBDA_FORCE_INLINE {
           if constexpr (!eastl::is_void_v<RuleList>) {
             const ContactInfo info{d2, r_sum};
-            [&]<typename... Rules>(gen::List<Rules...>) LAMBDA_FORCE_INLINE {
-              auto dispatch_rule = [&]<typename R>() LAMBDA_FORCE_INLINE {
+            [&]<CollisionRule... Rules>(gen::List<Rules...>) LAMBDA_FORCE_INLINE {
+              auto dispatch_rule = [&]<CollisionRule R>() LAMBDA_FORCE_INLINE {
                 using ArchTuple = typename WorldType::ArchetypeTuple;
                 constexpr usize K = eastl::tuple_size_v<ArchTuple>;
                 using EvalFn = void (*)(
@@ -578,28 +445,14 @@ export namespace ecs {
                     };
                   }(eastl::make_index_sequence<K>());
 
-                constexpr bool ASYMMETRIC =
-                  !eastl::is_same_v<
-                    typename R::SelfRead, typename R::OtherRead
-                  > ||
-                  !eastl::is_same_v<
-                    typename R::SelfAccum, typename R::OtherAccum
-                  >;
-
                 if (auto fn = TABLE[a_arch][b_arch]) {
                   fn(*j->world, info, a_row, b_row);
-                }
-                if constexpr (ASYMMETRIC) {
-                  if (auto fn = TABLE[b_arch][a_arch]) {
-                    fn(*j->world, info, b_row, a_row);
-                  }
                 }
               };
               (dispatch_rule.template operator()<Rules>(), ...);
             }(RuleList{});
           }
         };
-
         auto test_bucket = [&](
           uint32_t idx_a,
           float ax,
@@ -610,24 +463,18 @@ export namespace ecs {
           uint32_t a_row,
           uint64_t a_mask,
           BucketSpan span,
-          bool check_self_order,
-          bool allow_unskipped_b
+          bool check_self_order
         ) LAMBDA_FORCE_INLINE {
           const uint32_t k_start = span.offset;
           const uint32_t k_end = k_start + span.count;
           uint32_t k = k_start;
 
           auto emit_candidate = [&](uint32_t b_idx) LAMBDA_FORCE_INLINE {
+            if (check_self_order && b_idx == idx_a) return;
+
             const uint64_t b_meta = smeta_arr[b_idx];
             const uint16_t b_arch = static_cast<uint16_t>(b_meta >> 32);
-            const uint64_t b_bit = 1ull << b_arch;
-            if ((a_mask & b_bit) == 0) return;
-
-            const bool b_is_skipped = (j->skip_mask & b_bit) != 0;
-            if (!b_is_skipped) {
-              if (!allow_unskipped_b) return;
-              if (check_self_order && b_idx <= idx_a) return;
-            }
+            if ((a_mask & (1ull << b_arch)) == 0) return;
 
             const float rx = sx_arr[b_idx] - ax;
             const float ry = sy_arr[b_idx] - ay;
@@ -642,6 +489,7 @@ export namespace ecs {
               rs
             );
           };
+
 #if defined(__AVX2__)
           const __m256 vax = _mm256_set1_ps(ax);
           const __m256 vay = _mm256_set1_ps(ay);
@@ -764,109 +612,104 @@ export namespace ecs {
         for (usize i = j->start; i < j->end; ++i) {
           const uint64_t a_meta = smeta_arr[i];
           const uint16_t a_arch = static_cast<uint16_t>(a_meta >> 32);
-          const uint64_t a_bit = 1ull << a_arch;
-          const bool a_is_skipped = (j->skip_mask & a_bit) != 0;
           const uint64_t a_mask = interact_masks[a_arch];
+          if (a_mask == 0) continue;
+
           const float ax = sx_arr[i];
           const float ay = sy_arr[i];
           const float az = sz_arr[i];
           const float a_rad = sr_arr[i];
           const uint32_t a_row = static_cast<uint32_t>(a_meta);
 
-          if (!a_is_skipped) {
-            const float gx = ax * inv_cs;
-            const float gy = ay * inv_cs;
-            const float gz = az * inv_cs;
-            const int32_t cx = fast_floor(gx);
-            const int32_t cy = fast_floor(gy);
-            const int32_t cz = fast_floor(gz);
+          const float gx = ax * inv_cs;
+          const float gy = ay * inv_cs;
+          const float gz = az * inv_cs;
+          const int32_t cx = fast_floor(gx);
+          const int32_t cy = fast_floor(gy);
+          const int32_t cz = fast_floor(gz);
 
-            if (a_rad + j->grid->max_normal_radius_ <= half_cs) {
-              const int32_t sx = ((gx - static_cast<float>(cx)) >= 0.5f) ? 1 : -1;
-              const int32_t sy = ((gy - static_cast<float>(cy)) >= 0.5f) ? 1 : -1;
-              const int32_t sz = ((gz - static_cast<float>(cz)) >= 0.5f) ? 1 : -1;
+          if (a_rad + j->grid->max_normal_radius_ <= half_cs) {
+            const int32_t sx = ((gx - static_cast<float>(cx)) >= 0.5f) ? 1 : -1;
+            const int32_t sy = ((gy - static_cast<float>(cy)) >= 0.5f) ? 1 : -1;
+            const int32_t sz = ((gz - static_cast<float>(cz)) >= 0.5f) ? 1 : -1;
 
-              const eastl::array<uint32_t, 2> mx = {
-                part1by2(static_cast<uint32_t>(cx) & 0x3ffu),
-                part1by2(static_cast<uint32_t>(cx + sx) & 0x3ffu)
-              };
-              const eastl::array<uint32_t, 2> my = {
-                part1by2(static_cast<uint32_t>(cy) & 0x3ffu) << 1,
-                part1by2(static_cast<uint32_t>(cy + sy) & 0x3ffu) << 1
-              };
-              const eastl::array<uint32_t, 2> mz = {
-                part1by2(static_cast<uint32_t>(cz) & 0x3ffu) << 2,
-                part1by2(static_cast<uint32_t>(cz + sz) & 0x3ffu) << 2
-              };
+            const eastl::array<uint32_t, 2> mx = {
+              part1by2(static_cast<uint32_t>(cx) & 0x3ffu),
+              part1by2(static_cast<uint32_t>(cx + sx) & 0x3ffu)
+            };
+            const eastl::array<uint32_t, 2> my = {
+              part1by2(static_cast<uint32_t>(cy) & 0x3ffu) << 1,
+              part1by2(static_cast<uint32_t>(cy + sy) & 0x3ffu) << 1
+            };
+            const eastl::array<uint32_t, 2> mz = {
+              part1by2(static_cast<uint32_t>(cz) & 0x3ffu) << 2,
+              part1by2(static_cast<uint32_t>(cz + sz) & 0x3ffu) << 2
+            };
 
-              eastl::array<uint32_t, 8> oct_hashes{};
-              for (uint32_t oct = 0; oct < 8; ++oct) {
-                uint32_t m =
-                  mx[oct & 1u] | my[(oct >> 1) & 1u] | mz[(oct >> 2) & 1u];
-                m ^= (m >> 17);
-                oct_hashes[oct] = m & mask;
-                prefetch_l1(&buckets[oct_hashes[oct]]);
-              }
+            eastl::array<uint32_t, 8> oct_hashes{};
+            for (uint32_t oct = 0; oct < 8; ++oct) {
+              uint32_t m =
+                mx[oct & 1u] | my[(oct >> 1) & 1u] | mz[(oct >> 2) & 1u];
+              m ^= (m >> 17);
+              oct_hashes[oct] = m & mask;
+              prefetch_l1(&buckets[oct_hashes[oct]]);
+            }
 
-              for (uint32_t oct = 0; oct < 8; ++oct) {
-                const BucketSpan span = buckets[oct_hashes[oct]];
-                if (span.count == 0) continue;
+            for (uint32_t oct = 0; oct < 8; ++oct) {
+              const BucketSpan span = buckets[oct_hashes[oct]];
+              if (span.count == 0) continue;
 
-                const bool same_bucket =
-                  (oct == 0) &&
-                  (i >= span.offset) &&
-                  (i < span.offset + span.count);
-                test_bucket(
-                  static_cast<uint32_t>(i),
-                  ax,
-                  ay,
-                  az,
-                  a_rad,
-                  a_arch,
-                  a_row,
-                  a_mask,
-                  span,
-                  same_bucket,
-                  true
-                );
-              }
-            } else {
-              const uint32_t max_dir =
-                ((a_mask & j->skip_mask) != 0) ? 27u : 14u;
-              for (uint32_t dir = 0; dir < max_dir; ++dir) {
-                const uint32_t nh = hash_cell(
-                  cx + ALL_OFFSETS[dir][0],
-                  cy + ALL_OFFSETS[dir][1],
-                  cz + ALL_OFFSETS[dir][2],
-                  mask
-                );
-                const BucketSpan span = buckets[nh];
-                if (span.count == 0) continue;
+              const bool same_bucket =
+                (oct == 0) &&
+                (i >= span.offset) &&
+                (i < span.offset + span.count);
+              test_bucket(
+                static_cast<uint32_t>(i),
+                ax,
+                ay,
+                az,
+                a_rad,
+                a_arch,
+                a_row,
+                a_mask,
+                span,
+                same_bucket
+              );
+            }
+          } else {
+            for (uint32_t dir = 0; dir < 27u; ++dir) {
+              const uint32_t nh = hash_cell(
+                cx + ALL_OFFSETS[dir][0],
+                cy + ALL_OFFSETS[dir][1],
+                cz + ALL_OFFSETS[dir][2],
+                mask
+              );
+              const BucketSpan span = buckets[nh];
+              if (span.count == 0) continue;
 
-                const bool same_bucket =
-                  (dir == 0) &&
-                  (i >= span.offset) &&
-                  (i < span.offset + span.count);
-                test_bucket(
-                  static_cast<uint32_t>(i),
-                  ax,
-                  ay,
-                  az,
-                  a_rad,
-                  a_arch,
-                  a_row,
-                  a_mask,
-                  span,
-                  same_bucket,
-                  dir < 14u
-                );
-              }
+              const bool same_bucket =
+                (dir == 0) &&
+                (i >= span.offset) &&
+                (i < span.offset + span.count);
+              test_bucket(
+                static_cast<uint32_t>(i),
+                ax,
+                ay,
+                az,
+                a_rad,
+                a_arch,
+                a_row,
+                a_mask,
+                span,
+                same_bucket
+              );
             }
           }
 
           for (usize li = 0; li < large_count; ++li) {
             const LargeProxy& b = large[li];
             if ((a_mask & (1ull << b.arch_idx)) == 0) continue;
+            if (b.arch_idx == a_arch && b.row == a_row) continue;
 
             const float r_sum = a_rad + b.radius;
             const float rx = b.x - ax;
@@ -883,34 +726,6 @@ export namespace ecs {
             const float d2 = rx * rx + ry * ry + rz * rz;
             if (d2 <= r_sum * r_sum) {
               eval_pair(a_arch, b.arch_idx, a_row, b.row, d2, r_sum);
-            }
-          }
-        }
-
-        if (j->start == 0 && large_count > 1) {
-          for (usize li = 0; li < large_count; ++li) {
-            const LargeProxy& a = large[li];
-            const uint64_t a_mask = interact_masks[a.arch_idx];
-            for (usize lj = li + 1; lj < large_count; ++lj) {
-              const LargeProxy& b = large[lj];
-              if ((a_mask & (1ull << b.arch_idx)) == 0) continue;
-
-              const float r_sum = a.radius + b.radius;
-              const float rx = b.x - a.x;
-              const float ry = b.y - a.y;
-              const float rz = b.z - a.z;
-              if (
-                std::abs(rx) > r_sum ||
-                std::abs(ry) > r_sum ||
-                std::abs(rz) > r_sum
-              ) {
-                continue;
-              }
-
-              const float d2 = rx * rx + ry * ry + rz * rz;
-              if (d2 <= r_sum * r_sum) {
-                eval_pair(a.arch_idx, b.arch_idx, a.row, b.row, d2, r_sum);
-              }
             }
           }
         }
@@ -932,6 +747,7 @@ export namespace ecs {
         }
       }
     }
+
 
     float inv_cell_size_;
     float min_cell_size_;

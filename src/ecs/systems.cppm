@@ -173,71 +173,120 @@ export namespace ecs::systems {
     }
   };
 
+  // /// Applies incoming `Damage` from overlapping `Other` entities directly to `Self`.
+  // struct DamageRule {
+  //   using SelfRead = List<>;
+  //   using OtherRead = List<Damage>;
+  //   using SelfWrite = List<Health>;
+
+  //   static void evaluate(
+  //     const ContactInfo&,
+  //     const Damage& dmg,
+  //     Health& hp
+  //   ) noexcept {
+  //     hp.hp = (hp.hp > dmg.hp) ? (hp.hp - dmg.hp) : 0;
+  //   }
+  // };
+
+  // /// Destroys entities whose `Health` reaches zero and emits `DeathEvent`.
+  // struct DeathSystem {
+  //   struct DeathEvent {
+  //     ecs::Entity entity;
+  //   };
+
+  //   WITH(Health)
+  //   READS(Health)
+  //   WRITES()
+  //   WRITES_EVENT(DeathEvent)
+  //   NO_VEC
+  //   DO(
+  //     ecs::Commands cmd,
+  //     ecs::Entity entity,
+  //     const Health& hp,
+  //     ecs::EventWriter<DeathEvent> died,
+  //     float
+  //   ) {
+  //     if (hp.hp == 0) [[unlikely]] {
+  //       cmd.destroy(entity);
+  //       died.send(DeathEvent{entity});
+  //     }
+  //   }
+  // };
+
   /**
-   * Generic asymmetric collision rule: sums incoming `Damage` into
-   * `DamageAccum` during accumulation, then applies total damage in parallel.
+   * Symmetric self-mutating hard-body sphere collision rule.
+   * Each colliding entity resolves its own elastic velocity impulse and
+   * penetration separation bias while reading its neighbor's state.
    */
-  struct DamageRule {
-    using SelfRead = List<Damage>;
-    using OtherRead = List<Health>;
-    using SelfAccum = NoAccum;
-    using OtherAccum = DamageAccum;
+  struct HardBodyRule {
+    using SelfRead = List<Position>;
+    using OtherRead = List<Position, Velocity>;
+    using SelfWrite = List<Velocity>;
+
+    static constexpr float RESTITUTION = 0.85f;
+    static constexpr float SEPARATION_BIAS = 12.0f;
 
     static void evaluate(
-      const ContactInfo&,
-      const Damage& dmg,
-      const Health&,
-      NoAccum,
-      const DamageAccum& victim_accum
+      const ContactInfo& contact,
+      ecs::Ref<Position> self_pos,
+      ecs::Ref<Position> other_pos,
+      ecs::Ref<Velocity> other_vel,
+      ecs::Ref<Velocity> self_vel
     ) noexcept {
-      victim_accum.hp.fetch_add(dmg.hp, MEM_RLX);
-    }
+      auto [ax, ay, az] = self_pos;
+      auto [bx, by, bz] = other_pos;
+      auto [bdx, bdy, bdz] = other_vel;
+      auto& [adx, ady, adz] = self_vel;
 
-    struct OtherApply {
-      WITH(Health, DamageAccum)
-      READS(DamageAccum)
-      WRITES(Health, DamageAccum)
-      DO(Health& hp, DamageAccum& accum, float) {
-        const unsigned int total = accum.hp.exchange(0u, MEM_RLX);
-        hp.hp = (hp.hp > total) ? (hp.hp - total) : 0u;
+      const float rx = ax - bx;
+      const float ry = ay - by;
+      const float rz = az - bz;
+      const float dist = std::sqrt(contact.dist_sq);
+
+      // Guard against exact center overlap
+      float nx = 0.0f;
+      float ny = 1.0f;
+      float nz = 0.0f;
+      if (dist > 1e-6f) [[likely]] {
+        const float inv_dist = 1.0f / dist;
+        nx = rx * inv_dist;
+        ny = ry * inv_dist;
+        nz = rz * inv_dist;
       }
-    };
-  };
 
-  /// Destroys entities whose `Health` reaches zero and emits `DeathEvent`.
-  struct DeathSystem {
-    struct DeathEvent {
-      ecs::Entity entity;
-    };
+      // Relative velocity along contact normal (negative = approaching)
+      const float rel_vn =
+        (adx - bdx) * nx + (ady - bdy) * ny + (adz - bdz) * nz;
 
-    WITH(Health)
-    READS(Health)
-    WRITES()
-    WRITES_EVENT(DeathEvent)
-    NO_VEC
-    DO(
-      ecs::Commands cmd,
-      ecs::Entity entity,
-      const Health& hp,
-      ecs::EventWriter<DeathEvent> died,
-      float
-    ) {
-      if (hp.hp == 0) [[unlikely]] {
-        cmd.destroy(entity);
-        died.send(DeathEvent{entity});
+      float impulse = 0.0f;
+      if (rel_vn < 0.0f) {
+        impulse -= 0.5f * (1.0f + RESTITUTION) * rel_vn;
       }
+
+      // Add positional separation bias so overlapping spheres push apart
+      const float penetration = contact.r_sum - dist;
+      if (penetration > 0.0f) {
+        impulse += SEPARATION_BIAS * penetration;
+      }
+
+      adx += nx * impulse;
+      ady += ny * impulse;
+      adz += nz * impulse;
     }
   };
 
   /// Ordered physics update pipeline executed each frame.
   using PrePhysicsSystems = List<
     PlayerInputSystem,
-    MovementSystem,
-    DamageRule::OtherApply,
-    DeathSystem
+    MovementSystem
+    // DamageRule::OtherApply,
+    // DeathSystem
   >;
 
   /// Compile-time list of active narrow-phase collision rules.
-  using CollisionRules = List<DamageRule>;
+  using CollisionRules = List<
+    // DamageRule
+    HardBodyRule
+  >;
 
 } // export namespace ecs::systems
