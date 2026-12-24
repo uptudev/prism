@@ -48,7 +48,7 @@ int main() {
 
       // Consume latched edge-triggered inputs at the end of each fixed substep
       w.resource<platform::InputState>().consume_fixed_step();
-    }, 120.0f)
+    }, 128.0f)
     .with_sync([](GameWorld& w, float dt) {
       ecs::Pipeline::run_sync<gen::List<ecs::systems::CameraSyncSystem>>(w, dt);
       render::submit_world(
@@ -74,14 +74,14 @@ int main() {
   // Pre-reserve archetype storage to avoid startup reallocations
   game.world()
     .get_archetype<ListToArchetype<Enemy::Components>::type>()
-    .reserve(187'500);
+    .reserve(93'750);
   game.world()
     .get_archetype<ListToArchetype<Bullet::Components>::type>()
-    .reserve(62'500);
+    .reserve(31'250);
 
   auto& rng = game.world().rng();
 
-  for (int i = 0; i < 250'000; ++i) {
+  for (int i = 0; i < 125'000; ++i) {
     float px = rng.range_f32(-240.0f, 240.0f);
     float py = rng.range_f32(-140.0f, 140.0f);
     float pz = rng.range_f32(-140.0f, 140.0f);

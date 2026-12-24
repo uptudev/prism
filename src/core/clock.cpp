@@ -94,8 +94,8 @@ namespace core {
         while (Clock::now() < next_frame_time_) {
           cpu_pause();
         }
-      } else {
-        // Fell behind schedule; reset target phase instead of catching up
+      } else if (now - next_frame_time_ > target_frame_time_) {
+        // Fell behind by more than a full frame; reset target phase
         next_frame_time_ = now;
       }
     }
@@ -109,6 +109,16 @@ namespace core {
       if (accumulator_ > max_backlog) {
         accumulator_ = max_backlog;
       }
+
+      // Prevent jitter-induced skipped ticks when a fast frame follows a slow one
+      if (
+        stats_.fixed_steps == 0 &&
+        accumulator_ < fixed_dt &&
+        accumulator_ >= fixed_dt * 0.75f
+      ) {
+        accumulator_ = fixed_dt;
+      }
+
       if (accumulator_ >= fixed_dt && stats_.fixed_steps < max_steps) {
         accumulator_ -= fixed_dt;
         ++stats_.fixed_steps;
