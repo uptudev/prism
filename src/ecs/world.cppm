@@ -158,6 +158,15 @@ export namespace ecs {
       return eastl::get<Archetype>(archetypes_);
     }
 
+    /// Returns access to the thread pool
+    [[nodiscard]] core::ThreadPool* thread_pool() const noexcept {
+      return thread_pool_;
+    }
+
+    void set_thread_pool(core::ThreadPool* pool) noexcept {
+      thread_pool_ = pool;
+    }
+
     /// Returns mutable access to the tuple of all archetype storages.
     [[nodiscard]] ArchetypeTuple& archetypes() noexcept {
       return archetypes_;
@@ -299,6 +308,7 @@ export namespace ecs {
       void (*swap)(void*);
     };
 
+    core::ThreadPool* thread_pool_ = nullptr;
     eastl::tuple<Archetypes...> archetypes_;
     EntityRegistry ent_registry_;
     BackRefTable<WorldTable> back_refs_;
@@ -327,7 +337,8 @@ export namespace ecs {
 
   template <ArchetypeTable... Archetypes>
   World<Archetypes...>::World(World&& other) noexcept
-    : archetypes_(eastl::move(other.archetypes_)),
+    : thread_pool_(eastl::move(other.thread_pool_)),
+      archetypes_(eastl::move(other.archetypes_)),
       ent_registry_(eastl::move(other.ent_registry_)),
       back_refs_(eastl::move(other.back_refs_)),
       worker_count_(other.worker_count_),
@@ -344,6 +355,7 @@ export namespace ecs {
   template <ArchetypeTable... Archetypes>
   World<Archetypes...>& World<Archetypes...>::operator=(World&& other) noexcept {
     if (this != &other) {
+      thread_pool_ = eastl::move(other.thread_pool_);
       archetypes_ = eastl::move(other.archetypes_);
       ent_registry_ = eastl::move(other.ent_registry_);
       back_refs_ = eastl::move(other.back_refs_);

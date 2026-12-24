@@ -1,5 +1,4 @@
 module;
-#include <atomic>
 #include <cstdint>
 
 #include <EASTL/unique_ptr.h>
@@ -20,7 +19,6 @@ namespace core {
     eastl::unique_ptr<FrameTimer> os_timer_;
     eastl::unique_ptr<FramePacer> pacer_;
     eastl::unique_ptr<ThreadPool> pool_;
-    std::atomic_bool frame_complete_{false};
 
   public:
     GameRunnerImpl(
@@ -48,28 +46,14 @@ namespace core {
         ZoneScopedN("FixedStepLoop");
         while (pacer_->pop_fixed_step(fixed_dt)) {
           ZoneScopedN("FixedSubstep");
-          frame_complete_.store(false, MEM_REL);
-          pool_->run([this, world_ctx, fixed, fixed_dt]() {
-            ZoneScopedN("Worker::FixedStep");
-            fixed(world_ctx, fixed_dt);
-            frame_complete_.store(true, MEM_REL);
-            frame_complete_.notify_one();
-          });
-          frame_complete_.wait(false, MEM_ACQ);
+          fixed(world_ctx, fixed_dt);
           if (flush) flush(world_ctx);
         }
       }
 
       if (par) {
         ZoneScopedN("ParStep");
-        frame_complete_.store(false, MEM_REL);
-        pool_->run([this, world_ctx, par, dt]() {
-          ZoneScopedN("Worker::ParStep");
-          par(world_ctx, dt);
-          frame_complete_.store(true, MEM_REL);
-          frame_complete_.notify_one();
-        });
-        frame_complete_.wait(false, MEM_ACQ);
+        par(world_ctx, dt);
       }
 
       if (sync) {

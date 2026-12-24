@@ -137,7 +137,9 @@ export namespace core {
   private:
     Game(uint32_t target_fps, float max_dt, uint32_t timer_period_ms)
       : runner_(GameRunner::create(target_fps, max_dt, timer_period_ms)),
-        world_(WorldType::create(runner_->thread_count())) {}
+        world_(WorldType::create(runner_->thread_count())) {
+      world_.set_thread_pool(&runner_->thread_pool());
+    }
 
     StepFn run_fixed_ = nullptr;
     float fixed_dt_ = 1.0f / 120.0f;

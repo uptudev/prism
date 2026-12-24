@@ -8,6 +8,7 @@ module;
 #include <EASTL/array.h>
 #include <EASTL/deque.h>
 #include <EASTL/fixed_vector.h>
+#include <EASTL/span.h>
 #include <EASTL/unique_ptr.h>
 #include <EASTL/utility.h>
 #include <tracy/Tracy.hpp>
@@ -178,6 +179,29 @@ namespace core {
         job_signal.fetch_add(1, MEM_REL);
         job_signal.notify_one();
       }
+    }
+
+    void do_enqueue_batch(eastl::span<const Job> jobs) override {
+      if (context.empty() || jobs.empty()) return;
+      {
+        std::lock_guard<std::mutex> lock(external_mutex);
+        external_jobs.insert(external_jobs.end(), jobs.begin(), jobs.end());
+        external_count.fetch_add(jobs.size(), MEM_CST);
+      }
+      if (sleeping_workers.load(MEM_CST) > 0) {
+        job_signal.fetch_add(1, MEM_REL);
+        job_signal.notify_all();
+      }
+    }
+
+    Option<Job> do_try_pop_external() noexcept override {
+      if (external_count.load(MEM_ACQ) == 0) return NONE;
+      std::lock_guard<std::mutex> lock(external_mutex);
+      if (external_jobs.empty()) return NONE;
+      Job job = external_jobs.front();
+      external_jobs.pop_front();
+      external_count.fetch_sub(1, MEM_RLX);
+      return job;
     }
 
     void worker_loop(usize thread_id) {

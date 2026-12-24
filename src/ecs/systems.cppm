@@ -2,7 +2,15 @@ module;
 #include <atomic>
 #include <cmath>
 
+#if defined(__x86_64__) || defined(_M_X64) || \
+    defined(__i386__) || defined(_M_IX86)
+  #include <immintrin.h>
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+  #include <arm_neon.h>
+#endif
+
 #include <EABase/eabase.h>
+#include "EABase/config/eacompilertraits.h"
 #include <EASTL/tuple.h>
 #include <glm/glm.hpp>
 
@@ -24,6 +32,46 @@ import world;
 
 using namespace gen;
 using namespace ecs::components;
+
+namespace {
+
+  /// Fast reciprocal square root (`1 / sqrt(x)`) with 1 Newton-Raphson step.
+  [[nodiscard]] EA_FORCE_INLINE float fast_inv_sqrt(float x) noexcept {
+#if defined(__AVX2__)
+    const __m128 vx = _mm_set_ss(x);
+    const __m128 est = _mm_rsqrt_ss(vx);
+    // One Newton-Raphson iteration via FMA: est * (1.5 - 0.5 * x * est * est)
+    const __m128 half_x = _mm_mul_ss(_mm_set_ss(0.5f), vx);
+    const __m128 est_sq = _mm_mul_ss(est, est);
+    const __m128 nr =
+      _mm_mul_ss(est, _mm_fnmadd_ss(half_x, est_sq, _mm_set_ss(1.5f)));
+    return _mm_cvtss_f32(nr);
+
+#elif defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
+    const __m128 vx = _mm_set_ss(x);
+    const __m128 est = _mm_rsqrt_ss(vx);
+    // One Newton-Raphson iteration: est * (1.5 - 0.5 * x * est * est)
+    const __m128 half_x = _mm_mul_ss(_mm_set_ss(0.5f), vx);
+    const __m128 three_halves = _mm_set_ss(1.5f);
+    const __m128 nr = _mm_mul_ss(
+      est,
+      _mm_sub_ss(three_halves, _mm_mul_ss(half_x, _mm_mul_ss(est, est)))
+    );
+    return _mm_cvtss_f32(nr);
+
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+    const float32x2_t vx = vdup_n_f32(x);
+    float32x2_t est = vrsqrte_f32(vx);
+    // `vrsqrts_f32(a, b)` computes `(3.0 - a * b) * 0.5` in a single hardware op
+    est = vmul_f32(est, vrsqrts_f32(vmul_f32(vx, est), est));
+    return vget_lane_f32(est, 0);
+
+#else
+    return 1.0f / std::sqrt(x);
+#endif
+  }
+
+} // namespace
 
 export namespace ecs::systems {
 
@@ -241,14 +289,15 @@ export namespace ecs::systems {
       const float rx = ax - bx;
       const float ry = ay - by;
       const float rz = az - bz;
-      const float dist = std::sqrt(contact.dist_sq);
 
-      // Guard against exact center overlap
+      // Guard against exact center overlap (`dist_sq <= 1e-12f`)
       float nx = 0.0f;
       float ny = 1.0f;
       float nz = 0.0f;
-      if (dist > 1e-6f) [[likely]] {
-        const float inv_dist = 1.0f / dist;
+      float dist = 0.0f;
+      if (contact.dist_sq > 1e-12f) [[likely]] {
+        const float inv_dist = fast_inv_sqrt(contact.dist_sq);
+        dist = contact.dist_sq * inv_dist;
         nx = rx * inv_dist;
         ny = ry * inv_dist;
         nz = rz * inv_dist;
@@ -275,6 +324,62 @@ export namespace ecs::systems {
     }
   };
 
+  /**
+   * Infinite-mass hard-body collision rule for dynamic spheres hitting `Static`
+   * obstacles (skips reading `Other` velocity and applies full restitution).
+   */
+  struct StaticHardBodyRule {
+    using SelfRead = List<Position>;
+    using OtherRead = List<Position, Static>;
+    using SelfWrite = List<Velocity>;
+
+    static constexpr float RESTITUTION = 0.85f;
+    static constexpr float SEPARATION_BIAS = 20.0f;
+
+    static void evaluate(
+      const ContactInfo& contact,
+      ecs::Ref<Position> self_pos,
+      ecs::Ref<Position> other_pos,
+      ecs::Ref<Velocity> self_vel
+    ) noexcept {
+      auto [ax, ay, az] = self_pos;
+      auto [bx, by, bz] = other_pos;
+      auto& [adx, ady, adz] = self_vel;
+
+      const float rx = ax - bx;
+      const float ry = ay - by;
+      const float rz = az - bz;
+
+      float nx = 0.0f;
+      float ny = 1.0f;
+      float nz = 0.0f;
+      float dist = 0.0f;
+      if (contact.dist_sq > 1e-12f) [[likely]] {
+        const float inv_dist = fast_inv_sqrt(contact.dist_sq);
+        dist = contact.dist_sq * inv_dist;
+        nx = rx * inv_dist;
+        ny = ry * inv_dist;
+        nz = rz * inv_dist;
+      }
+
+      const float rel_vn = adx * nx + ady * ny + adz * nz;
+      float impulse = 0.0f;
+      if (rel_vn < 0.0f) {
+        impulse -= (1.0f + RESTITUTION) * rel_vn;
+      }
+
+      const float penetration = contact.r_sum - dist;
+      if (penetration > 0.0f) {
+        impulse += SEPARATION_BIAS * penetration;
+      }
+
+      adx += nx * impulse;
+      ady += ny * impulse;
+      adz += nz * impulse;
+    }
+  };
+
+
   /// Ordered physics update pipeline executed each frame.
   using PrePhysicsSystems = List<
     PlayerInputSystem,
@@ -286,7 +391,8 @@ export namespace ecs::systems {
   /// Compile-time list of active narrow-phase collision rules.
   using CollisionRules = List<
     // DamageRule
-    HardBodyRule
+    HardBodyRule,
+    StaticHardBodyRule
   >;
 
 } // export namespace ecs::systems

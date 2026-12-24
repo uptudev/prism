@@ -243,6 +243,7 @@ export namespace ecs {
         spans.size(),
         total_n,
         world.worker_count(),
+        world.thread_pool(),
         normal_n,
         table_mask
       );
@@ -282,6 +283,7 @@ export namespace ecs {
       usize span_count,
       usize total_n,
       usize worker_count,
+      core::ThreadPool* pool,
       usize& out_normal_n,
       uint32_t& out_table_mask
     );
@@ -350,30 +352,42 @@ export namespace ecs {
         a_usize* pending;
       };
 
-      const usize target_slices =
-        eastl::max<usize>(1, world.worker_count() * 2);
-      const usize chunk = eastl::max<usize>(
-        256,
-        align_up((n + target_slices - 1) / target_slices, 16)
-      );
-      eastl::fixed_vector<QueryJob, 1024, true> jobs;
+      // Exponential Guided Self-Scheduling:
+      // Early chunks take `remaining / (workers * 2)` so the bulk of work
+      // runs with minimal queue/Tracy overhead, while later slices taper
+      // exponentially down to `MIN_CHUNK` (256) to eliminate tail stragglers.
+      constexpr usize MAX_QUERY_JOBS = 1024;
+      constexpr usize MIN_CHUNK = 256;
+      const usize workers = eastl::max<usize>(1, world.worker_count());
+      const usize divisor = workers * 2;
+
+      eastl::fixed_vector<QueryJob, MAX_QUERY_JOBS, true> jobs;
       a_usize pending{0};
 
-      for (usize s = 0; s < n; s += chunk) {
+      usize cursor = 0;
+      while (cursor < n) {
+        const usize remaining = n - cursor;
+        const usize raw_chunk = (jobs.size() + 1 >= MAX_QUERY_JOBS)
+          ? remaining
+          : eastl::max(MIN_CHUNK, remaining / divisor);
+        const usize chunk = align_up(raw_chunk, 16);
+        const usize end = eastl::min(cursor + chunk, n);
+
         jobs.push_back(QueryJob{
           this,
           &world,
-          s,
-          eastl::min(s + chunk, n),
+          cursor,
+          end,
           table_mask,
           live_arch_mask,
           spans,
           span_count,
           &pending
         });
+        cursor = end;
       }
+
       pending.store(jobs.size(), MEM_RLX);
-      core::JobQueue* q = core::tls_local_queue;
 
       constexpr static eastl::array<eastl::array<int32_t, 3>, 27> ALL_OFFSETS{{
         {{0, 0, 0}}, {{1, 0, 0}}, {{-1, 1, 0}}, {{0, 1, 0}}, {{1, 1, 0}},
@@ -733,19 +747,14 @@ export namespace ecs {
         j->pending->fetch_sub(1, MEM_REL);
       };
 
+      pending.store(jobs.size(), MEM_RLX);
+      eastl::fixed_vector<core::Job, MAX_QUERY_JOBS, true> raw_jobs;
+      raw_jobs.reserve(jobs.size());
       for (auto& jd : jobs) {
-        if (!core::try_push_local_job(q, core::Job(run, &jd))) [[unlikely]] {
-          run(&jd);
-        }
+        raw_jobs.push_back(core::Job(run, &jd));
       }
-      core::notify_workers();
-      while (pending.load(MEM_ACQ) > 0) {
-        if (auto job = core::try_pop_local_job(q)) {
-          job->execute();
-        } else {
-          core::cpu_pause();
-        }
-      }
+      core::dispatch_jobs(world.thread_pool(), raw_jobs);
+      core::wait_for_jobs(world.thread_pool(), pending);
     }
 
 

@@ -48,6 +48,9 @@ export namespace ecs {
       float radius;
     };
 
+    /// Static collider flag for systems
+    struct Static {};
+
     /// First-person camera orientation and movement tuning for player entities.
     struct CameraLook {
       float yaw_deg = 90.0f; // Facing +Z toward origin from -180

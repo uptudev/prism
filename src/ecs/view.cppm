@@ -481,8 +481,11 @@ export namespace ecs {
     eastl::fixed_vector<ArchetypeContext, 64, true> contexts;
     eastl::fixed_vector<ViewChunkJob, 512, true> jobs;
     enqueue_par<SystemType>(dt, local_queue, pending_jobs, contexts, jobs);
-    if (pending_jobs.load(MEM_RLX) > 0) wait_jobs(local_queue, pending_jobs);
+    if (pending_jobs.load(MEM_RLX) > 0) {
+      core::wait_for_jobs(world_.thread_pool(), pending_jobs);
+    }
   }
+
   template <typename WorldType, QueryParam... QueryParams>
   template <ViewSystem SystemType, typename CtxArena, typename JobArena>
   void View<WorldType, QueryParams...>::enqueue_par(
@@ -558,12 +561,14 @@ export namespace ecs {
 
     pending_jobs.fetch_add(added, MEM_RLX);
 
+    eastl::fixed_vector<core::Job, 512, true> raw_jobs;
+    raw_jobs.reserve(added);
     for (usize ji = job_begin; ji < job_arena.size(); ++ji) {
-      core::Job job(execute_chunk_job<SystemType>, &job_arena[ji]);
-      if (!core::try_push_local_job(local_queue, job)) [[unlikely]] {
-        execute_chunk_job<SystemType>(&job_arena[ji]);
-      }
+      raw_jobs.push_back(
+        core::Job(execute_chunk_job<SystemType>, &job_arena[ji])
+      );
     }
+    core::dispatch_jobs(world_.thread_pool(), raw_jobs);
   }
 
   template <typename WorldType, QueryParam... QueryParams>

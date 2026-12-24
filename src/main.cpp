@@ -82,12 +82,12 @@ int main() {
   auto& rng = game.world().rng();
 
   for (int i = 0; i < 250'000; ++i) {
-    float px = rng.range_f32(-120.0f, 120.0f);
-    float py = rng.range_f32(-70.0f, 70.0f);
-    float pz = rng.range_f32(-70.0f, 70.0f);
-    float vx = rng.range_f32(-4.0f, 4.0f);
-    float vy = rng.range_f32(-4.0f, 4.0f);
-    float vz = rng.range_f32(-4.0f, 4.0f);
+    float px = rng.range_f32(-240.0f, 240.0f);
+    float py = rng.range_f32(-140.0f, 140.0f);
+    float pz = rng.range_f32(-140.0f, 140.0f);
+    float vx = rng.range_f32(-8.0f, 8.0f);
+    float vy = rng.range_f32(-8.0f, 8.0f);
+    float vz = rng.range_f32(-8.0f, 8.0f);
 
     if (i % 4 == 0) {
       (void)game.world().spawn<Bullet>(

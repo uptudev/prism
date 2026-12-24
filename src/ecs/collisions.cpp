@@ -113,25 +113,19 @@ namespace {
 
   template <typename JobVec, typename Fn>
   void dispatch_and_wait(
-    core::JobQueue* q,
+    core::ThreadPool* pool,
     JobVec& jobs,
     Fn run_fn,
     a_usize& pending
   ) {
     pending.store(jobs.size(), MEM_RLX);
+    eastl::fixed_vector<core::Job, ecs::SpatialGrid::MAX_WORKERS, true> raw_jobs;
+    raw_jobs.reserve(jobs.size());
     for (auto& jd : jobs) {
-      if (!core::try_push_local_job(q, core::Job(run_fn, &jd))) [[unlikely]] {
-        run_fn(&jd);
-      }
+      raw_jobs.push_back(core::Job(run_fn, &jd));
     }
-    core::notify_workers();
-    while (pending.load(MEM_ACQ) > 0) {
-      if (auto job = core::try_pop_local_job(q)) {
-        job->execute();
-      } else {
-        core::cpu_pause();
-      }
-    }
+    core::dispatch_jobs(pool, raw_jobs);
+    core::wait_for_jobs(pool, pending);
   }
 
 } // namespace
@@ -150,6 +144,7 @@ namespace ecs {
     usize span_count,
     usize total_n,
     usize worker_count,
+    core::ThreadPool* pool,
     usize& out_normal_n,
     uint32_t& out_table_mask
   ) {
@@ -205,7 +200,6 @@ namespace ecs {
         &pending
       });
     }
-    core::JobQueue* q = core::tls_local_queue;
 
     // 1. Parallel SIMD radius scan + L2-resident atomic histogram
     auto run_scan = +[](void* raw) {
@@ -258,7 +252,7 @@ namespace ecs {
       j->local_max_radius = max_r;
       j->pending->fetch_sub(1, MEM_REL);
     };
-    dispatch_and_wait(q, slice_jobs, run_scan, pending);
+    dispatch_and_wait(pool, slice_jobs, run_scan, pending);
     // 2. Finalize cell_size_ & merge outliers (re-hash only if cell_size_ changed)
     float global_max_r = 0.0f;
     large_proxies_.clear();
@@ -295,7 +289,7 @@ namespace ecs {
       inv_cell_size_ = 1.0f / cell_size_;
       eastl::fill_n(counts_.data(), target_buckets + 1, 0u);
       for (auto& sj : slice_jobs) sj.inv_cs = inv_cell_size_;
-      dispatch_and_wait(q, slice_jobs, run_scan, pending);
+      dispatch_and_wait(pool, slice_jobs, run_scan, pending);
       large_proxies_.clear();
       for (const auto& sj : slice_jobs) {
         large_proxies_.insert(
@@ -355,7 +349,7 @@ namespace ecs {
       }
       j->pending->fetch_sub(1, MEM_REL);
     };
-    dispatch_and_wait(q, slice_jobs, run_scatter, pending);
+    dispatch_and_wait(pool, slice_jobs, run_scatter, pending);
 
     out_normal_n = normal_n;
     out_table_mask = table_mask;

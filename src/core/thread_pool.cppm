@@ -1,6 +1,7 @@
 module;
 #include <cstddef>
 
+#include <EASTL/span.h>
 #include <EASTL/type_traits.h>
 #include <EASTL/unique_ptr.h>
 #include <EASTL/utility.h>
@@ -10,6 +11,7 @@ module;
  */
 export module thread_pool;
 import aliases;
+import clock;
 
 export namespace core {
 
@@ -78,6 +80,19 @@ export namespace core {
       do_enqueue_job(job);
     }
 
+
+    /// Submits a batch of pre-built `Job`s under a single lock and wakes all workers.
+    void submit_batch(eastl::span<const Job> jobs) {
+      if (!jobs.empty()) {
+        do_enqueue_batch(jobs);
+      }
+    }
+
+    /// Pops one job from the external queue so the main thread can help drain work.
+    [[nodiscard]] Option<Job> try_pop_external() noexcept {
+      return do_try_pop_external();
+    }
+
     /// Returns the number of active worker threads in the pool.
     [[nodiscard]] usize thread_count() const noexcept {
       return do_thread_count();
@@ -105,7 +120,52 @@ export namespace core {
 
   private:
     virtual void do_enqueue_job(Job job) = 0;
+    virtual void do_enqueue_batch(eastl::span<const Job> jobs) = 0;
+    virtual Option<Job> do_try_pop_external() noexcept = 0;
     virtual usize do_thread_count() const noexcept = 0;
   };
+
+  /// Pushes `jobs` onto `tls_local_queue` (on workers) or `pool` (on main).
+  inline void dispatch_jobs(
+    ThreadPool* pool,
+    eastl::span<const Job> jobs
+  ) {
+    if (jobs.empty()) return;
+    if (tls_local_queue) {
+      for (const Job& job : jobs) {
+        if (!try_push_local_job(tls_local_queue, job)) [[unlikely]] {
+          job.execute();
+        }
+      }
+      notify_workers();
+    } else if (pool) {
+      pool->submit_batch(jobs);
+    } else {
+      for (const Job& job : jobs) {
+        job.execute();
+      }
+    }
+  }
+
+  /// Helps drain local or external jobs on the calling thread until `pending == 0`.
+  inline void wait_for_jobs(
+    ThreadPool* pool,
+    a_usize& pending
+  ) noexcept {
+    while (pending.load(MEM_ACQ) > 0) {
+      if (tls_local_queue) {
+        if (auto job = try_pop_local_job(tls_local_queue)) {
+          job->execute();
+          continue;
+        }
+      } else if (pool) {
+        if (auto job = pool->try_pop_external()) {
+          job->execute();
+          continue;
+        }
+      }
+      cpu_pause();
+    }
+  }
 
 } // export namespace core
