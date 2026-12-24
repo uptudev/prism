@@ -1,5 +1,4 @@
 module;
-#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -63,6 +62,46 @@ export namespace ecs {
     return gen::ContainsAll<ArchList, Cs...>;
   }(ReqList{});
 
+  template <typename Tuple>
+  struct AllFieldsAtomic : eastl::false_type {};
+
+  template <typename... Fields>
+  struct AllFieldsAtomic<eastl::tuple<Fields...>> {
+    static constexpr bool value =
+      (IsAtomicSlot<eastl::remove_cvref_t<Fields>>::value && ...);
+  };
+
+  template <typename C, usize N = gen::FieldCount<eastl::remove_cvref_t<C>>::value>
+  struct IsAtomicAccumType : eastl::false_type {};
+
+  // 0-field tag (e.g., NoAccum)
+  template <typename C>
+  struct IsAtomicAccumType<C, 0> : eastl::true_type {};
+
+  // 1-field aggregate (e.g., DamageAccum { AtomicSlot<unsigned int> hp; })
+  template <typename C>
+  struct IsAtomicAccumType<C, 1> {
+    static constexpr bool value = []() {
+      using Raw = eastl::remove_cvref_t<C>;
+      auto unpack_one = [](Raw& v) {
+        auto& [f0] = v;
+        return IsAtomicSlot<eastl::remove_cvref_t<decltype(f0)>>{};
+      };
+      return decltype(unpack_one(eastl::declval<Raw&>()))::value;
+    }();
+  };
+
+  // 2+ field aggregate (unpacks via AggregateTraits::ValueTuple without constructing it)
+  template <typename C, usize N>
+  requires (N >= 2)
+  struct IsAtomicAccumType<C, N>
+    : AllFieldsAtomic<typename gen::AggregateTraits<eastl::remove_cvref_t<C>>::ValueTuple> {};
+
+  /// Concept satisfied by 0-field tags (NoAccum) or aggregates of AtomicSlot<T>.
+  template <typename C>
+  concept CollisionAccum =
+    Component<C> && IsAtomicAccumType<C>::value;
+
   /// Concept satisfied by collision rules defining read/accumulation lists.
   template <typename R>
   concept CollisionRule = requires {
@@ -70,8 +109,22 @@ export namespace ecs {
     typename R::OtherRead;
     typename R::SelfAccum;
     typename R::OtherAccum;
-  };
-
+  } && CollisionAccum<typename R::SelfAccum>
+    && CollisionAccum<typename R::OtherAccum>
+    && []<typename... SCs, typename... OCs>(
+      gen::List<SCs...>,
+      gen::List<OCs...>
+    ) consteval {
+      return requires(
+        const ContactInfo& c,
+        const SCs&... scs,
+        const OCs&... ocs,
+        const typename R::SelfAccum& sa,
+        const typename R::OtherAccum& oa
+      ) {
+        { R::evaluate(c, scs..., ocs..., sa, oa) } noexcept;
+      };
+    }(typename R::SelfRead{}, typename R::OtherRead{});
   /// Concept satisfied when a `CollisionRule` defines a `SelfApply` system.
   template <typename R>
   concept HasSelfApply = CollisionRule<R> && requires {
@@ -138,13 +191,6 @@ export namespace ecs {
       }
       return masks;
     }
-    /// Evaluates all collision rules across broad-phase candidate pairs.
-    template <typename RuleList, typename WorldType>
-    static void accumulate(WorldType& world) {
-      [&]<typename... Rules>(gen::List<Rules...>) {
-        (accumulate_rule<Rules>(world), ...);
-      }(RuleList{});
-    }
 
     /// Applies accumulated collision impulses/damage across matching archetypes.
     template <typename RuleList, typename WorldType>
@@ -181,12 +227,14 @@ export namespace ecs {
               gen::List<SCs...>,
               gen::List<OCs...>
             ) {
+              const auto& self_accum = a.template get_row<SelfAccum>().get(ra);
+              const auto& other_accum = b.template get_row<OtherAccum>().get(rb);
               Rule::evaluate(
                 c,
-                a.template get_row<SCs>().get(ra)...,
-                b.template get_row<OCs>().get(rb)...,
-                a.template get_row<SelfAccum>().get(ra),
-                b.template get_row<OtherAccum>().get(rb)
+                eastl::as_const(a.template get_row<SCs>().get(ra))...,
+                eastl::as_const(b.template get_row<OCs>().get(rb))...,
+                self_accum,
+                other_accum
               );
             }(SelfRead{}, OtherRead{});
           }
@@ -197,90 +245,6 @@ export namespace ecs {
     }
 
   private:
-    template <CollisionRule Rule, typename WorldType>
-    static void accumulate_rule(WorldType& world) {
-      ZoneScopedN("CollisionPipeline::accumulate");
-      using ArchTuple = typename WorldType::ArchetypeTuple;
-      constexpr usize K = eastl::tuple_size_v<ArchTuple>;
-      using EvalFn = void (*)(
-        WorldType&, const ContactInfo&, uint32_t, uint32_t
-      );
-      using SelfRead = typename Rule::SelfRead;
-      using OtherRead = typename Rule::OtherRead;
-      using SelfAccum = typename Rule::SelfAccum;
-      using OtherAccum = typename Rule::OtherAccum;
-
-      static constexpr auto TABLE =
-        []<usize... Is>(eastl::index_sequence<Is...>) {
-          return eastl::array<eastl::array<EvalFn, K>, K>{
-            []<usize I, usize... Js>(
-              eastl::integral_constant<usize, I>,
-              eastl::index_sequence<Js...>
-            ) {
-              return eastl::array<EvalFn, K>{
-                make_eval_cell<Rule, WorldType, I, Js>()...
-              };
-            }(
-              eastl::integral_constant<usize, Is>{},
-              eastl::make_index_sequence<K>{}
-            )...
-          };
-        }(eastl::make_index_sequence<K>());
-
-      constexpr bool ASYMMETRIC =
-        !eastl::is_same_v<SelfRead, OtherRead> ||
-        !eastl::is_same_v<SelfAccum, OtherAccum>;
-
-      struct AccumJob {
-        WorldType* world;
-        const CollisionBucket* bucket;
-        a_usize* pending;
-      };
-
-      eastl::fixed_vector<AccumJob, core::MAX_THREADS + 1, true> jobs;
-      a_usize pending{0};
-      world.for_each_collision_bucket([&](const CollisionBucket& bucket) {
-        if (!bucket.pairs.empty()) {
-          jobs.push_back(AccumJob{&world, &bucket, &pending});
-        }
-      });
-
-      if (jobs.empty()) return;
-      pending.store(jobs.size(), MEM_RLX);
-      core::JobQueue* q = core::tls_local_queue;
-
-      auto run = +[](void* raw) {
-        ZoneScopedN("CollisionPipeline::AccumulateBucket");
-        auto* j = static_cast<AccumJob*>(raw);
-        for (const CollisionPair& p : j->bucket->pairs) {
-          const ContactInfo info{p.dist_sq, p.r_sum};
-          if (auto fn = TABLE[p.arch_a][p.arch_b]) {
-            fn(*j->world, info, p.row_a, p.row_b);
-          }
-          if constexpr (ASYMMETRIC) {
-            if (auto fn = TABLE[p.arch_b][p.arch_a]) {
-              fn(*j->world, info, p.row_b, p.row_a);
-            }
-          }
-        }
-        j->pending->fetch_sub(1, MEM_REL);
-      };
-
-      for (auto& jd : jobs) {
-        if (!core::try_push_local_job(q, core::Job(run, &jd))) [[unlikely]] {
-          run(&jd);
-        }
-      }
-      core::notify_workers();
-      while (pending.load(MEM_ACQ) > 0) {
-        if (auto job = core::try_pop_local_job(q)) {
-          job->execute();
-        } else {
-          core::cpu_pause();
-        }
-      }
-    }
-
     template <CollisionRule Rule, typename WorldType>
     static void resolve_rule(WorldType& world, float dt) {
       if constexpr (HasSelfApply<Rule>) {
@@ -339,9 +303,6 @@ export namespace ecs {
     template <typename RuleList = void, typename WorldType>
     void rebuild_and_query(WorldType& world) {
       const auto t0 = std::chrono::steady_clock::now();
-      world.for_each_collision_bucket(
-        [](CollisionBucket& b) { b.pairs.clear(); }
-      );
       eastl::fixed_vector<ArchSpan, 64, true> spans;
       usize total_n = 0;
       uint16_t arch_idx = 0;
@@ -591,8 +552,8 @@ export namespace ecs {
         ) LAMBDA_FORCE_INLINE {
           if constexpr (!eastl::is_void_v<RuleList>) {
             const ContactInfo info{d2, r_sum};
-            [&]<CollisionRule... Rules>(gen::List<Rules...>) LAMBDA_FORCE_INLINE {
-              auto dispatch_rule = [&]<CollisionRule R>() LAMBDA_FORCE_INLINE {
+            [&]<typename... Rules>(gen::List<Rules...>) LAMBDA_FORCE_INLINE {
+              auto dispatch_rule = [&]<typename R>() LAMBDA_FORCE_INLINE {
                 using ArchTuple = typename WorldType::ArchetypeTuple;
                 constexpr usize K = eastl::tuple_size_v<ArchTuple>;
                 using EvalFn = void (*)(

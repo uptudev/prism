@@ -188,9 +188,9 @@ export namespace ecs::systems {
       const Damage& dmg,
       const Health&,
       NoAccum,
-      DamageAccum& victim_accum
+      const DamageAccum& victim_accum
     ) noexcept {
-      std::atomic_ref<unsigned int>(victim_accum.hp).fetch_add(dmg.hp, MEM_RLX);
+      victim_accum.hp.fetch_add(dmg.hp, MEM_RLX);
     }
 
     struct OtherApply {
@@ -198,8 +198,8 @@ export namespace ecs::systems {
       READS(DamageAccum)
       WRITES(Health, DamageAccum)
       DO(Health& hp, DamageAccum& accum, float) {
-        hp.hp = (hp.hp > accum.hp) ? (hp.hp - accum.hp) : 0;
-        accum.hp = 0;
+        const unsigned int total = accum.hp.exchange(0u, MEM_RLX);
+        hp.hp = (hp.hp > total) ? (hp.hp - total) : 0u;
       }
     };
   };

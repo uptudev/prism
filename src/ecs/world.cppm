@@ -173,25 +173,6 @@ export namespace ecs {
       return worker_count_;
     }
 
-    /// Gets the collision bucket for the calling worker index.
-    [[nodiscard]] CollisionBucket& collision_bucket() noexcept {
-      const usize idx =
-        core::tls_local_queue ? (core::tls_worker_index + 1) : 0;
-      assert(idx <= worker_count_);
-      return buckets_[idx].collisions;
-    }
-
-    /**
-     * Runs `fn` over every worker's collision bucket to reduce pairs for
-     * parallel narrow-phase evaluation.
-     */
-    template <typename Fn>
-    void for_each_collision_bucket(Fn&& fn) {
-      for (usize i = 0; i <= worker_count_; ++i) {
-        fn(buckets_[i].collisions);
-      }
-    }
-
      /// Returns mutable access to the underlying `EntityRegistry`.
     [[nodiscard]] constexpr EntityRegistry& entity_registry() noexcept {
       return ent_registry_;
@@ -268,10 +249,6 @@ export namespace ecs {
   private:
     using ErasedResourcePtr = eastl::unique_ptr<void, void (*)(void*)>;
 
-    struct WorkerBuckets {
-      CollisionBucket collisions;
-    };
-
     struct ResourceSlot {
       ErasedResourcePtr ptr{nullptr, +[](void*) {}};
     };
@@ -328,7 +305,6 @@ export namespace ecs {
     eastl::array<void*, sizeof...(Archetypes)> arch_ptrs_{};
     WorldTable table_{};
     usize worker_count_ = 0;
-    eastl::unique_ptr<WorkerBuckets[]> buckets_;
     eastl::vector<PendingDestroy> destroy_buffer_;
     eastl::vector<ResourceSlot> resources_;
     eastl::vector<EventFlusher> event_flushers_;
@@ -343,7 +319,6 @@ export namespace ecs {
   template <ArchetypeTable... Archetypes>
   World<Archetypes...>::World(usize worker_count) noexcept
     : worker_count_(worker_count > 0 ? worker_count : 1),
-      buckets_(eastl::make_unique<WorkerBuckets[]>(worker_count_ + 1)),
       spawn_events_(worker_count_),
       destroy_events_(worker_count_),
       bind_ref_events_(worker_count_) {
@@ -356,7 +331,6 @@ export namespace ecs {
       ent_registry_(eastl::move(other.ent_registry_)),
       back_refs_(eastl::move(other.back_refs_)),
       worker_count_(other.worker_count_),
-      buckets_(eastl::move(other.buckets_)),
       resources_(eastl::move(other.resources_)),
       event_flushers_(eastl::move(other.event_flushers_)),
       spawn_events_(eastl::move(other.spawn_events_)),
@@ -374,7 +348,6 @@ export namespace ecs {
       ent_registry_ = eastl::move(other.ent_registry_);
       back_refs_ = eastl::move(other.back_refs_);
       worker_count_ = other.worker_count_;
-      buckets_ = eastl::move(other.buckets_);
       resources_ = eastl::move(other.resources_);
       event_flushers_ = eastl::move(other.event_flushers_);
       spawn_events_ = eastl::move(other.spawn_events_);

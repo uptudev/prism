@@ -8,7 +8,6 @@ module;
 #include <EASTL/array.h>
 #include <EASTL/type_traits.h>
 #include <EASTL/utility.h>
-#include <EASTL/vector.h>
 
 #include "../core/macros.hpp"
 
@@ -41,21 +40,6 @@ export namespace ecs {
   template <typename... Cs>
   struct ListToArchetype<gen::List<Cs...>> {
     using type = Archetype<Cs...>;
-  };
-
-  /// Broad-phase candidate pair emitted by `SpatialGrid`.
-  struct CollisionPair {
-    uint16_t arch_a;
-    uint16_t arch_b;
-    uint32_t row_a;
-    uint32_t row_b;
-    float dist_sq;
-    float r_sum;
-  };
-
-  /// Cache-line-isolated per-worker collision pair output buffer.
-  struct alignas(64) CollisionBucket {
-    eastl::vector<CollisionPair> pairs;
   };
 
   /// Type-erased archetype table passed into command replay callbacks.
